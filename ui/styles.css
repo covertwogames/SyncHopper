@@ -347,6 +347,12 @@ input[type="checkbox"]:disabled:checked, input[type="checkbox"]:disabled:checked
 .panel > :not([hidden]) ~ :not([hidden]) { border-top: 1px solid var(--line); }
 /* A row that belongs to the tick box above it */
 .panel > :not([hidden]) ~ .sub { border-top: 0; padding-top: 0; padding-left: 44px; }
+/* A line of explanation that belongs to the setting above it */
+.panel > :not([hidden]) ~ .hint { border-top: 0; padding-top: 0; }
+/* A boxed explanation: a heading, a paragraph, and a short list */
+.panel.note { display: flex; flex-direction: column; gap: 6px; padding: 12px 14px; }
+.panel.note > * { padding: 0; margin: 0; border-top: 0 !important; }
+.panel.note ul { padding-left: 18px; display: flex; flex-direction: column; gap: 6px; }
 
 /* Status: an icon, a line of text, and sometimes a second line */
 .status { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }

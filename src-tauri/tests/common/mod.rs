@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 
 pub mod filen_server;
+pub mod standin;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};

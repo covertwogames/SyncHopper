@@ -166,6 +166,11 @@ impl Uploads {
         if is_dir {
             args.push("--create-empty-src-dirs".into());
         }
+        if self.core.provider.sizes_only {
+            // The service cannot say whether a same-size file is the same
+            // file, so what the user asked to upload is always sent.
+            args.push("--ignore-times".into());
+        }
         if !s.use_http2 {
             args.push("--disable-http2".into());
         }

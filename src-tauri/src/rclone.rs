@@ -1226,6 +1226,9 @@ pub fn is_auth_error(words: &str) -> bool {
             "api key not found",
             "wrong email or password",
             "invalid email or password",
+            // Drime, and other services that sign in with a token
+            "unauthenticated",
+            "invalid token",
         ]
         .iter()
         .any(|w| words.contains(w))
