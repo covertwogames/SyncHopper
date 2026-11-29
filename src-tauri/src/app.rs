@@ -11,6 +11,7 @@ use crate::config::{self, Account, Settings};
 use crate::core::{Core, Host, Shared};
 use crate::engine::Engine;
 use crate::filen;
+use crate::nextcloud;
 use crate::mount::Drive;
 use crate::newfolders::NewFolders;
 use crate::platform;
@@ -119,7 +120,9 @@ pub struct SignIn {
     pub email: String,
     pub password: String,
     pub code: String,
-    /// kDrive: the address of the kDrive in a browser, or its number.
+    /// The address box, for services that ask for one. kDrive: the address
+    /// of the kDrive in a browser, or its number. Nextcloud: the address of
+    /// the Nextcloud in a browser.
     pub drive: String,
 }
 
@@ -786,6 +789,7 @@ impl App {
             "signing_in": browser.map(|b| json!({ "link": b.link })),
             "color": account.as_ref().map(|a| a.color.clone()).unwrap_or_default(),
             "kdrive": account.as_ref().map(|a| a.kdrive.clone()).unwrap_or_default(),
+            "server": account.as_ref().map(|a| a.server.clone()).unwrap_or_default(),
             "engine": self.core.engine_info(),
             "engine_channel": self.commons.has_engine_channel(),
             "settings": settings,
@@ -909,7 +913,7 @@ impl App {
         let rc = self.core.rclone()?;
         let name = self.core.shared.account(&self.core.account).map(|a| a.remote).filter(|r| !r.is_empty()).unwrap_or_else(|| self.core.account.clone());
         if self.core.test_mode {
-            if p.asks_drive {
+            if p.asks_drive || p.sign_in == "server" {
                 self.check_typed(f, &email)?;
             }
             // In test mode the account is a folder on this PC and any
@@ -928,6 +932,10 @@ impl App {
             *self.about.lock().unwrap() = Some(about.clone());
             self.core.update(|s| s.account_email = email);
             self.remember_drive(self.drive_number(f));
+            if p.sign_in == "server" {
+                // Where the server would be looked for first.
+                self.remember_server(self.server_typed(f).and_then(|t| nextcloud::candidates(&t).ok()).and_then(|c| c.into_iter().next()));
+            }
             return Ok(about);
         }
         self.check_typed(f, &email)?;
@@ -942,9 +950,25 @@ impl App {
         let result = self.try_sign_in(&rc, &probe, &name, &email, f, drive.as_deref()).await;
         let _ = std::fs::remove_file(&trial);
         let (about, lines) = result?;
-        self.commons.save_signin(&name, Some(&lines)).await?;
+        // Reconnecting a Nextcloud account: what the server handed over the
+        // last time is not needed any more once the new one is saved.
+        let before = if p.sign_in == "server" { self.saved_lines(&name).await } else { None };
+        if let Err(e) = self.commons.save_signin(&name, Some(&lines)).await {
+            if p.sign_in == "server" {
+                self.forget_nextcloud(&lines).await;
+            }
+            return Err(e);
+        }
         *self.about.lock().unwrap() = Some(about.clone());
-        if p.sign_in != "browser" && p.sign_in != "token" {
+        if p.sign_in == "server" {
+            if let Some(saved) = nextcloud::saved(&lines) {
+                self.core.update(|s| s.account_email = saved.login_name.clone());
+                self.remember_server(Some(saved.server));
+            }
+            if let Some(old) = before.filter(|old| nextcloud::saved(old).map(|s| s.obscured) != nextcloud::saved(&lines).map(|s| s.obscured)) {
+                self.forget_nextcloud(&old).await;
+            }
+        } else if p.sign_in != "browser" && p.sign_in != "token" {
             self.core.update(|s| s.account_email = email);
         }
         self.remember_drive(drive);
@@ -958,6 +982,12 @@ impl App {
         let cloud = p.name;
         if p.asks_drive && self.drive_number(f).is_none() {
             return Err(format!("Paste the address of your {cloud} from your browser. It has the {cloud}'s number in it, after /drive/."));
+        }
+        if p.sign_in == "server" {
+            return match self.server_typed(f) {
+                None => Err(format!("Paste the address of your {cloud} from your browser.")),
+                Some(typed) => nextcloud::candidates(&typed).map(|_| ()).map_err(|e| self.nextcloud_error(&e)),
+            };
         }
         if p.sign_in == "browser" {
             return Ok(());
@@ -996,6 +1026,120 @@ impl App {
             return self.core.shared.account(&self.core.account).map(|a| a.kdrive).filter(|d| !d.is_empty());
         }
         providers::kdrive_id(&f.drive)
+    }
+
+    /// The address of the account's server, for services where every
+    /// account has one of its own (Nextcloud): what was typed, or what was
+    /// saved before when nothing was typed, as when reconnecting.
+    fn server_typed(&self, f: &SignIn) -> Option<String> {
+        if self.core.provider.sign_in != "server" {
+            return None;
+        }
+        if f.drive.trim().is_empty() {
+            return self.core.shared.account(&self.core.account).map(|a| a.server).filter(|s| !s.is_empty());
+        }
+        Some(f.drive.trim().to_string())
+    }
+
+    fn remember_server(&self, server: Option<String>) {
+        if let Some(server) = server {
+            let id = self.core.account.clone();
+            self.core.shared.change(move |s| {
+                if let Some(a) = s.account_mut(&id) {
+                    a.server = server;
+                }
+            });
+        }
+    }
+
+    /// What went wrong reaching or signing in to a Nextcloud server, in
+    /// words for the sign-in screen.
+    fn nextcloud_error(&self, e: &nextcloud::Error) -> String {
+        let cloud = self.core.cloud();
+        let short = |d: &str, n: usize| d.chars().take(n).collect::<String>();
+        match e {
+            nextcloud::Error::NotFound => {
+                format!("SyncHopper could not find a {cloud} at that address. Open your {cloud} in your browser, copy the address from the address bar, and paste it here.")
+            }
+            nextcloud::Error::Unreachable(d) => format!("Could not reach {cloud}. Details: {}", short(d, 200)),
+            nextcloud::Error::Insecure(d) => format!("SyncHopper couldn't connect securely to {cloud}. Details: {}", short(d, 200)),
+            nextcloud::Error::Unexpected(d) => format!("The {cloud} sign-in did not work. Details: {}", short(d, 300)),
+        }
+    }
+
+    /// The account's lines in the saved sign-ins, when it has any.
+    async fn saved_lines(&self, name: &str) -> Option<String> {
+        let text = self.core.rclone().ok()?.signins().await.ok()?;
+        rclone::section(&text, name)
+    }
+
+    /// Tells a Nextcloud server to throw away the app password in `lines`.
+    /// Nothing depends on it working: the server may be off or gone.
+    async fn forget_nextcloud(&self, lines: &str) {
+        let Some(saved) = nextcloud::saved(lines) else { return };
+        let Some(password) = rclone::reveal(&saved.obscured) else { return };
+        let Ok(http) = nextcloud::client() else { return };
+        match tokio::time::timeout(Duration::from_secs(12), nextcloud::forget(&http, &saved.server, &saved.login_name, &password)).await {
+            Ok(Ok(())) => self.core.log(&format!("{} removed a sign-in it had given SyncHopper", self.core.cloud())),
+            Ok(Err(e)) => self.core.log(&format!("{} did not remove a sign-in it had given SyncHopper: {e:?}", self.core.cloud())),
+            Err(_) => self.core.log(&format!("{} did not answer about removing a sign-in", self.core.cloud())),
+        }
+    }
+
+    /// Signs in on a Nextcloud server's own page: the server is asked to
+    /// start a sign-in, its page is opened in the browser, and the server
+    /// is asked every couple of seconds whether the person has approved it.
+    /// The window shows a link to the same page and can cancel the wait.
+    async fn nextcloud_sign_in(&self, http: &reqwest::Client, server: &str) -> Result<nextcloud::Granted, String> {
+        let cloud = self.core.cloud();
+        let cancel = Cancel::default();
+        {
+            let mut slot = self.browser.lock().unwrap();
+            if slot.is_some() {
+                return Err(format!("A {cloud} sign-in is already waiting in your browser."));
+            }
+            *slot = Some(BrowserSignIn { cancel: cancel.clone(), link: None });
+        }
+        self.core.host.state_changed();
+        let result = tokio::time::timeout(BROWSER_SIGN_IN_WAIT, async {
+            let started = nextcloud::start(http, server).await?;
+            if let Some(b) = self.browser.lock().unwrap().as_mut() {
+                b.link = Some(started.login.clone());
+            }
+            self.core.host.state_changed();
+            self.core.host.open_url(&started.login);
+            loop {
+                tokio::select! {
+                    _ = cancel.cancelled() => return Ok(None),
+                    _ = tokio::time::sleep(NEXTCLOUD_POLL) => {}
+                }
+                match nextcloud::poll(http, server, &started.token).await {
+                    Ok(Some(granted)) => return Ok(Some(granted)),
+                    Ok(None) => {}
+                    // A connection that drops while waiting is not the end
+                    // of the sign-in: the next ask may get through.
+                    Err(nextcloud::Error::Unreachable(_)) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+        })
+        .await;
+        *self.browser.lock().unwrap() = None;
+        self.core.host.state_changed();
+        match result {
+            Err(_) => Err(format!("The {cloud} sign-in was not finished in time. Try again.")),
+            Ok(Ok(None)) => Err("The sign-in was cancelled.".into()),
+            Ok(Ok(Some(granted))) => Ok(granted),
+            Ok(Err(e)) => {
+                self.core.log(&format!("{cloud} sign-in failed: {e:?}"));
+                Err(self.nextcloud_error(&e))
+            }
+        }
+    }
+
+    /// The page a sign-in is waiting on in the browser right now, if any.
+    pub fn pending_link(&self) -> Option<String> {
+        self.browser.lock().unwrap().as_ref().and_then(|b| b.link.clone())
     }
 
     fn remember_drive(&self, drive: Option<String>) {
@@ -1042,6 +1186,29 @@ impl App {
                 let lines = self.filen_lines(rc, email, f).await?;
                 probe.write_signins(&format!("[{name}]\n{lines}"))?;
             }
+            "server" => {
+                let typed = self.server_typed(f).unwrap_or_default();
+                let http = nextcloud::client().map_err(|e| self.nextcloud_error(&e))?;
+                let server = nextcloud::find(&http, &typed).await.map_err(|e| {
+                    self.core.log(&format!("Looking for a {cloud} at what was typed did not work: {e:?}"));
+                    self.nextcloud_error(&e)
+                })?;
+                let granted = self.nextcloud_sign_in(&http, &server).await?;
+                // From here the server has made an app password. If the
+                // sign-in can't be finished, it is told to drop it again.
+                let made = async {
+                    let user = nextcloud::user_id(&http, &server, &granted).await.map_err(|e| self.nextcloud_error(&e))?;
+                    let password = rc.obscure(&granted.app_password).await?;
+                    let lines = nextcloud::config_lines(&server, &user, &granted.login_name, &password).map_err(|e| self.nextcloud_error(&e))?;
+                    probe.write_signins(&format!("[{name}]\n{lines}"))
+                }
+                .await;
+                if let Err(e) = made {
+                    self.core.log(&format!("{cloud} sign-in could not be finished: {e}"));
+                    let _ = tokio::time::timeout(Duration::from_secs(12), nextcloud::forget(&http, &server, &granted.login_name, &granted.app_password)).await;
+                    return Err(e);
+                }
+            }
             "token" => {
                 probe.write_signins(&format!("[{name}]\ntype = {}\naccess_token = {}\n", p.kind, f.password.trim()))?;
             }
@@ -1058,6 +1225,13 @@ impl App {
             }
             Err(raw) => {
                 self.core.log(&format!("Connection test failed: {raw}"));
+                if p.sign_in == "server" {
+                    // The server made an app password that is not going
+                    // to be used.
+                    if let Some(lines) = probe.signins().await.ok().and_then(|text| rclone::section(&text, name)) {
+                        self.forget_nextcloud(&lines).await;
+                    }
+                }
                 let friendly = friendly_error(p, &raw);
                 Err(if p.asks_drive && !friendly.starts_with("Could not reach") && !friendly.contains("did not accept") {
                     // The sign-in itself went through, so the likeliest
@@ -1161,6 +1335,13 @@ impl App {
         }
         let account = self.core.shared.account(&self.core.account);
         let name = account.as_ref().map(|a| a.remote.clone()).filter(|r| !r.is_empty()).unwrap_or_else(|| self.core.account.clone());
+        if self.core.provider.sign_in == "server" && !self.core.test_mode {
+            // The server made an app password for SyncHopper. It is asked
+            // to throw it away, so nothing is left that could sign in.
+            if let Some(lines) = self.saved_lines(&name).await {
+                self.forget_nextcloud(&lines).await;
+            }
+        }
         if let Err(e) = self.commons.save_signin(&name, None).await {
             self.core.log(&format!("Could not remove the saved sign-in: {e}"));
         }
@@ -1607,6 +1788,9 @@ fn menu_labels(ready: &[Account]) -> platform::MenuLabels {
 
 /// How long a sign-in in the browser is waited for.
 const BROWSER_SIGN_IN_WAIT: Duration = Duration::from_secs(10 * 60);
+/// How often a Nextcloud server is asked whether the sign-in in the browser
+/// is done.
+const NEXTCLOUD_POLL: Duration = Duration::from_secs(2);
 
 
 /// Something asked for from outside the window (File Explorer's right-click

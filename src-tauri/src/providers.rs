@@ -164,8 +164,28 @@ pub const DROPBOX: Provider = Provider {
     left_out: &[r"- {{(?i)(^|.*/)(desktop\.ini|thumbs\.db|\.ds_store|\.dropbox|\.dropbox\.attr)}}"],
 };
 
+/// Nextcloud. Not one service at one address: every account is on a server
+/// of the person's own or one a provider runs, so the sign-in starts with
+/// that server's address ("server"). See `nextcloud`.
+pub const NEXTCLOUD: Provider = Provider {
+    id: "nextcloud",
+    name: "Nextcloud",
+    kind: "webdav",
+    sign_in: "server",
+    http2_default: true,
+    http2_choice: false,
+    request_limit: None,
+    max_path: None,
+    refuses_emoji: false,
+    letter: "N",
+    asks_drive: false,
+    sizes_only: false,
+    signin_extra: &[],
+    left_out: &[],
+};
+
 /// In the order the Add cloud provider screen lists them.
-pub static ALL: [&Provider; 6] = [&KOOFR, &PCLOUD, &FILEN, &KDRIVE, &DRIME, &DROPBOX];
+pub static ALL: [&Provider; 7] = [&KOOFR, &PCLOUD, &FILEN, &KDRIVE, &DRIME, &DROPBOX, &NEXTCLOUD];
 
 /// The kDrive's number, from what someone typed or pasted: the number
 /// itself, or the address of the kDrive in a browser, which has the number
@@ -212,6 +232,8 @@ mod tests {
         assert_eq!(ALL.iter().filter(|p| p.sizes_only).map(|p| p.id).collect::<Vec<_>>(), vec!["drime"]);
         assert_eq!((get("dropbox").name, get("dropbox").sign_in, get("dropbox").kind, get("dropbox").sizes_only), ("Dropbox", "browser", "dropbox", false));
         assert_eq!(get("dropbox").signin_extra, &[("skip_exports", "true")]);
+        assert_eq!((get("nextcloud").name, get("nextcloud").sign_in, get("nextcloud").kind, get("nextcloud").sizes_only), ("Nextcloud", "server", "webdav", false));
+        assert_eq!(ALL.iter().filter(|p| p.sign_in == "server").count(), 1);
         // Only Dropbox adds to the ignore list, so no other account's
         // folders have their sync record rebuilt by this.
         assert_eq!(ALL.iter().filter(|p| !p.left_out.is_empty()).map(|p| p.id).collect::<Vec<_>>(), vec!["dropbox"]);

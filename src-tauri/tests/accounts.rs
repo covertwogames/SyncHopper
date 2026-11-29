@@ -237,7 +237,7 @@ async fn two_accounts_sync_side_by_side_and_keep_to_their_own_folders() {
     assert_eq!(list[1]["cloud"], "pCloud");
     assert_eq!(list[1]["pairs"].as_array().unwrap().len(), 2);
     assert_eq!(list[2]["setup_complete"], false);
-    assert_eq!(snap["providers"].as_array().unwrap().len(), 6);
+    assert_eq!(snap["providers"].as_array().unwrap().len(), 7);
     assert_eq!(rig.hub.status_line(), "SyncHopper: up to date");
     let report = rig.hub.diagnostics();
     assert!(report.contains("Accounts: 3") && report.contains("Account: pCloud") && !report.contains("tester@example.com"), "{report}");
@@ -1056,7 +1056,7 @@ async fn a_kdrive_account_needs_its_number_and_keeps_it_for_reconnecting() {
     let (other, _) = rig.hub.add_account("pcloud", SignIn::default()).await.unwrap();
     assert_eq!(rig.hub.shared.account(&other).unwrap().kdrive, "");
     let listed: Vec<String> = rig.hub.snapshot()["providers"].as_array().unwrap().iter().map(|p| p["id"].as_str().unwrap().to_string()).collect();
-    assert_eq!(listed, vec!["koofr", "pcloud", "filen", "kdrive", "drime", "dropbox"]);
+    assert_eq!(listed, vec!["koofr", "pcloud", "filen", "kdrive", "drime", "dropbox", "nextcloud"]);
 }
 
 // ----- Dropbox ------------------------------------------------------------------

@@ -3167,6 +3167,10 @@ mod tests {
         assert_eq!(issue_kind("open x: The process cannot access the file because it is being used by another process."), "busy");
         assert_eq!(issue_kind("Failed to copy: failed to open source object: Invalid response status! Got 500, expected [200 206]; headers: map[]"), "server");
         assert_eq!(issue_kind("Get \"https:/api/v2/mounts\": dial tcp: lookup app.koofr.net: no such host"), "network");
+        // A laptop that has just woken up gives both of these in one run,
+        // and both mean the same thing.
+        assert_eq!(issue_kind("error reading destination directory: Get \"https:/api/v2/mounts/x/files/list?path=%2FWork%2FDrafts\": net/http: timeout awaiting response headers"), "network");
+        assert_eq!(issue_kind("error reading destination directory: Get \"https:/api/v2/mounts/x/files/list?path=%2FWork%2FDrafts\": dial tcp: lookup app.koofr.net: no such host"), "network");
         assert_eq!(issue_kind("The filename or extension is too long."), "permanent");
         assert_eq!(issue_kind("failed to open source object: open /a/b: permission denied"), "denied");
         assert_eq!(issue_kind("unexpected status code 401"), "auth");
