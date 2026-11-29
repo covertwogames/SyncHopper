@@ -10,6 +10,7 @@ pub mod core;
 pub mod engine;
 pub mod filen;
 pub mod mount;
+pub mod nextcloud;
 pub mod newfolders;
 pub mod platform;
 pub mod providers;
@@ -68,6 +69,10 @@ impl Host for TauriHost {
             .action_type_id(FOLDER_ACTIONS)
             .extra("folder", folder)
             .show();
+    }
+
+    fn open_url(&self, url: &str) {
+        let _ = self.handle.opener().open_url(url, None::<&str>);
     }
 
     fn set_autostart(&self, on: bool) -> Result<(), String> {
@@ -646,7 +651,10 @@ fn open_target(hub: Ctx<'_>, handle: AppHandle, kind: String, account: Option<St
         // The sign-in page the engine is waiting on. It is always on this PC.
         "signin_link" => {
             let link = value.unwrap_or_default();
-            if !link.starts_with("http://127.0.0.1:") && !link.starts_with("http://localhost:") {
+            // Or, for a service on a server of the person's own, the page
+            // that server named for a sign-in that is waiting right now.
+            let local = link.starts_with("http://127.0.0.1:") || link.starts_with("http://localhost:");
+            if !local && !hub.apps().iter().any(|a| a.pending_link().as_deref() == Some(link.as_str())) {
                 return Err("That sign-in link can't be opened.".into());
             }
             opener.open_url(link, None::<&str>)

@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 
 pub mod filen_server;
+pub mod nextcloud_server;
 pub mod standin;
 
 use std::path::{Path, PathBuf};
@@ -14,6 +15,8 @@ use synchopper_lib::engine::{PairView, Phase};
 pub struct TestHost {
     pub notes: Mutex<Vec<(String, String)>>,
     pub shown: Mutex<Vec<Option<String>>>,
+    /// Web pages the app opened in the browser.
+    pub opened: Mutex<Vec<String>>,
 }
 
 impl Host for TestHost {
@@ -29,6 +32,9 @@ impl Host for TestHost {
     }
     fn show_window(&self, view: Option<&str>) {
         self.shown.lock().unwrap().push(view.map(|v| v.to_string()));
+    }
+    fn open_url(&self, url: &str) {
+        self.opened.lock().unwrap().push(url.to_string());
     }
 }
 

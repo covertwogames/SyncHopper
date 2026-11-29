@@ -1047,6 +1047,9 @@ pub const NETWORK_WORDS: &[&str] = &[
     "server closed idle connection",
     "client connection lost",
     "client connection force closed",
+    // A request sent over a connection that died while the PC slept: no
+    // answer ever comes.
+    "timeout awaiting response headers",
     // Windows socket errors, as Go reports them.
     "wsasend:",
     "wsarecv:",
@@ -1235,6 +1238,42 @@ pub fn is_auth_error(words: &str) -> bool {
         ]
         .iter()
         .any(|w| words.contains(w))
+}
+
+/// Reads back a password that was scrambled the way the engine stores
+/// passwords in its settings (`obscure`). That scrambling only keeps a
+/// password from being read at a glance; the file as a whole is what is
+/// locked. None when the text is not such a password.
+pub fn reveal(obscured: &str) -> Option<String> {
+    use aes::cipher::generic_array::GenericArray;
+    use aes::cipher::{BlockEncrypt, KeyInit};
+    use base64::Engine;
+    // The engine's own, published key: every copy of rclone uses it.
+    const KEY: [u8; 32] = [
+        0x9c, 0x93, 0x5b, 0x48, 0x73, 0x0a, 0x55, 0x4d, 0x6b, 0xfd, 0x7c, 0x63, 0xc8, 0x86, 0xa9, 0x2b, 0xd3, 0x90, 0x19, 0x8e, 0xb8, 0x12, 0x8a, 0xfb, 0xf4, 0xde, 0x16, 0x2b, 0x8b, 0x95, 0xf6, 0x38,
+    ];
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(obscured.trim()).ok()?;
+    if bytes.len() < 16 {
+        return None;
+    }
+    let (iv, data) = bytes.split_at(16);
+    let cipher = aes::Aes256::new(GenericArray::from_slice(&KEY));
+    let mut counter = [0u8; 16];
+    counter.copy_from_slice(iv);
+    let mut out = Vec::with_capacity(data.len());
+    for chunk in data.chunks(16) {
+        let mut block = GenericArray::clone_from_slice(&counter);
+        cipher.encrypt_block(&mut block);
+        out.extend(chunk.iter().zip(block.iter()).map(|(a, b)| a ^ b));
+        // Counts up as one big number, the last byte first.
+        for b in counter.iter_mut().rev() {
+            *b = b.wrapping_add(1);
+            if *b != 0 {
+                break;
+            }
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 /// What a folder or account shows when the saved sign-ins can't be read on
@@ -1436,6 +1475,12 @@ mod tests {
         // What Windows says when a connection opened before sleep is dead.
         let woke = r#"error reading destination directory: Get "https://app.koofr.net/api/v2/mounts/x/files/list?path=%2FApps": write tcp 192.168.1.76:51559->176.9.109.126:443: wsasend: An existing connection was forcibly closed by the remote host."#;
         assert!(friendly_error(&KOOFR, woke).contains("Could not reach Koofr"));
+        // The same wake-up, worded the other way: the request went out on a
+        // dead connection and nothing came back.
+        let unanswered = r#"error reading destination directory: Get "https://app.koofr.net/api/v2/mounts/x/files/list?path=%2FWork%2FClient+files%2FDrafts": net/http: timeout awaiting response headers"#;
+        assert!(is_network_error(unanswered));
+        assert_eq!(friendly_error(&KOOFR, unanswered), "Could not reach Koofr. It will be tried again automatically.");
+        assert!(is_network_error("http2: timeout awaiting response headers"));
         assert!(is_network_error("read tcp 10.0.0.2:1->1.2.3.4:443: wsarecv: An established connection was aborted by the software in your host machine."));
         assert!(is_network_error("dial tcp 1.2.3.4:443: connectex: A connection attempt failed because the connected party did not properly respond after a period of time"));
         assert!(friendly_known(&KOOFR, "something odd").is_none());

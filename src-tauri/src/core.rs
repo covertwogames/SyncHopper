@@ -26,6 +26,10 @@ pub trait Host: Send + Sync {
     fn exe_path(&self) -> Option<PathBuf>;
     /// Brings the window forward, optionally on a named screen.
     fn show_window(&self, view: Option<&str>);
+    /// Opens a web page in the person's browser.
+    fn open_url(&self, url: &str) {
+        let _ = url;
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]

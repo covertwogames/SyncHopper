@@ -332,7 +332,7 @@ impl Default for General {
 #[serde(default)]
 pub struct Account {
     pub id: String,
-    /// Which service this is: "koofr", "pcloud", "filen" or "kdrive".
+    /// Which service this is: the `id` of one of `providers::ALL`.
     pub provider: String,
     /// The name shown in the window. The user can change it.
     pub name: String,
@@ -346,6 +346,8 @@ pub struct Account {
     /// kDrive only: the number of the kDrive this account is. It is part of
     /// the kDrive's web address, so it is not a secret.
     pub kdrive: String,
+    /// Nextcloud only: the address of the server the account is on.
+    pub server: String,
 
     pub setup_complete: bool,
     /// The email address or other name the account signs in with.
@@ -377,6 +379,7 @@ impl Default for Account {
             sidebar_slot: None,
             color: String::new(),
             kdrive: String::new(),
+            server: String::new(),
             setup_complete: d.setup_complete,
             account_email: d.account_email,
             feature_sync: d.feature_sync,
@@ -509,6 +512,7 @@ impl Store {
                 a.name = a.provider.clone();
             }
             a.kdrive.retain(|c| c.is_ascii_digit());
+            a.server = a.server.trim().chars().filter(|c| !c.is_control()).take(300).collect();
         }
         // An account without a color (saved before accounts had colors)
         // gets the first one no other account has, in the order the

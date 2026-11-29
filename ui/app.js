@@ -640,7 +640,14 @@
     browser: "Sign in through your browser",
     keys: "Email and password",
     token: "An access token from its settings",
+    server: "Your server's address, then your browser",
   };
+
+  // Services that sign in on a page in the browser: the service's own page
+  // ("browser"), or the page of the person's own server ("server").
+  const viaBrowser = (p) => p.sign_in === "browser" || p.sign_in === "server";
+  // A plain http address sends the sign-in over the network unencrypted.
+  const plainHttp = (typed) => /^\s*http:\/\//i.test(typed || "");
 
   // An account's icon: the SyncHopper mark on the account's color.
   function accountIcon(a, size) {
@@ -821,6 +828,8 @@
     if (S.name !== C()) parts.push(C());
     if (acct.email) parts.push(acct.email);
     if (acct.used != null && acct.total != null) parts.push(fmtBytes(acct.used) + " of " + fmtBytes(acct.total) + " used");
+    // A server that sets no limit only says how much is used.
+    else if (acct.used != null) parts.push(fmtBytes(acct.used) + " used");
     setText($("#main-account"), parts.join(" \u00b7 "));
 
     // Banners
@@ -1779,6 +1788,17 @@
         '<p class="small muted">No token yet? <button type="button" class="link" data-open="drime_token_page">Open ' + c + "</button>, go to Settings, then Developer, create a token, and paste it here.</p></div>"
       );
     }
+    if (p.sign_in === "server") {
+      // Every Nextcloud is on a server of its own, so it is asked where.
+      return (
+        '<div class="field"><label for="wz-server">Address of your ' + c + "</label>" +
+        '<input id="wz-server" type="text" class="narrow" autocomplete="off" spellcheck="false" placeholder="https://cloud.example.com/apps/files" value="' + esc(v.server || "") + '">' +
+        '<p class="small muted">Open your ' + c + " in your browser and copy the address from the address bar. Any page of it will do.</p>" +
+        '<div class="small" id="wz-http-note"' + (plainHttp(v.server) ? "" : " hidden") + ">" + statusLine("warn", "warn", "This address is not encrypted. That is fine on your home network, but do not use it over the internet.") + "</div></div>" +
+        "<p>" + c + " signs you in on its own page. SyncHopper opens it in your browser and never sees your password.</p>" +
+        '<p class="small muted">The page asks you to let SyncHopper use your account.</p>'
+      );
+    }
     if (p.sign_in === "browser") {
       // kDrive signs in with an Infomaniak account, which can have more
       // than one kDrive, so it is asked which one.
@@ -1806,7 +1826,8 @@
       const el = $(id, root);
       return el ? el.value : "";
     };
-    return { email: val("#wz-email"), password: val("#wz-pass"), code: val("#wz-code"), drive: val("#wz-kdrive") };
+    // One address box at most: kDrive's or the server's.
+    return { email: val("#wz-email"), password: val("#wz-pass"), code: val("#wz-code"), drive: val("#wz-kdrive") || val("#wz-server") };
   }
 
   // While a sign-in waits in the browser: what to show, with a way to open
@@ -1821,6 +1842,14 @@
     );
   }
 
+  // The caution about a plain http address shows as soon as one is typed,
+  // in setup and in the reconnect window alike.
+  document.addEventListener("input", (e) => {
+    if (e.target.id !== "wz-server") return;
+    const note = e.target.parentElement.querySelector("#wz-http-note");
+    if (note) note.hidden = !plainHttp(e.target.value);
+  });
+
   document.addEventListener("click", (e) => {
     const open = e.target.closest("[data-open]");
     const link = e.target.closest("[data-signin-link]");
@@ -1833,14 +1862,14 @@
   let reconnectModal = null;
   $("#st-reconnect").addEventListener("click", () => {
     const p = providerOf(S.provider);
-    const browser = p.sign_in === "browser";
+    const browser = viaBrowser(p);
     const modal = openModal({
       title: "Reconnect " + S.name,
       width: 520,
       body:
         '<p class="muted small">Your folders and settings stay as they are. Only the saved sign-in is replaced.</p>' +
         (p.sign_in === "keys" ? '<p class="small">' + keysWhy(esc(p.name)) + "</p>" : "") +
-        signInFields(p, { email: S.account.email || "", password: "", code: "", kdrive: S.kdrive || "" }) +
+        signInFields(p, { email: S.account.email || "", password: "", code: "", kdrive: S.kdrive || "", server: S.server || "" }) +
         (p.sign_in === "keys" ? '<p class="tiny muted">' + keysKept(esc(p.name), true) + "</p>" : "") +
         '<p id="rc-wait" role="status"></p>',
       buttons: [
@@ -1999,6 +2028,7 @@
       code: "", // Filen's two-factor code
       needsCode: false, // Filen asked for one
       kdrive: "", // kDrive: the address of the kDrive
+      server: "", // Nextcloud: the address of the server
       testing: false,
       result: null, // { ok, text }
       sync: true,
@@ -2097,9 +2127,11 @@
       $("#wz-engine-retry").addEventListener("click", () => run("retry_engine"));
       wizardTick();
     } else if (wiz.step === 1) {
-      const browser = p.sign_in === "browser";
+      const browser = viaBrowser(p);
       const lead =
-        p.sign_in === "password"
+        p.sign_in === "server"
+          ? c + " runs on your own server or one a provider runs for you, so SyncHopper needs its address."
+          : p.sign_in === "password"
           ? c + " gives other apps their own password, so your normal password is never used here."
           : p.sign_in === "keys"
             ? keysWhy(c)
@@ -2136,7 +2168,8 @@
       if ($("#wz-pass")) $("#wz-pass").addEventListener("input", typed("password"));
       if ($("#wz-code")) $("#wz-code").addEventListener("input", typed("code"));
       if ($("#wz-kdrive")) $("#wz-kdrive").addEventListener("input", typed("kdrive"));
-      for (const id of ["#wz-pass", "#wz-code", "#wz-kdrive"]) {
+      if ($("#wz-server")) $("#wz-server").addEventListener("input", typed("server"));
+      for (const id of ["#wz-pass", "#wz-code", "#wz-kdrive", "#wz-server"]) {
         if ($(id))
           $(id).addEventListener("keydown", (e) => {
             if (e.key === "Enter") testConnection();
@@ -2273,7 +2306,7 @@
   function showResult() {
     const el = $("#wz-result");
     if (!el || !wiz) return;
-    const browser = providerOf(wiz.provider).sign_in === "browser";
+    const browser = viaBrowser(providerOf(wiz.provider));
     let html = "";
     if (wiz.testing && browser) {
       // The account that is waiting on its sign-in page carries the link.
@@ -2300,7 +2333,7 @@
     wiz.result = null;
     showResult();
     try {
-      const done = await invoke("add_account", { provider: wiz.provider, signin: { email: wiz.email, password: wiz.password, code: wiz.code, drive: wiz.kdrive } });
+      const done = await invoke("add_account", { provider: wiz.provider, signin: { email: wiz.email, password: wiz.password, code: wiz.code, drive: providerOf(wiz.provider).sign_in === "server" ? wiz.server : wiz.kdrive } });
       if (wiz !== mine) {
         // Setup was left while this was under way.
         run("remove_account", { account: done.account });
@@ -2313,6 +2346,7 @@
       for (const id of ["#wz-pass", "#wz-code"]) if ($(id)) $(id).value = "";
       let text = "Connected.";
       if (done.about.used != null && done.about.total != null) text += " " + fmtBytes(done.about.used) + " of " + fmtBytes(done.about.total) + " used.";
+      else if (done.about.used != null) text += " " + fmtBytes(done.about.used) + " used.";
       wiz.result = { ok: true, text: text };
       wiz.folders = null; // a different account may have different folders
       wiz.base = "";
