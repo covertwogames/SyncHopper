@@ -67,9 +67,25 @@ pub struct Shared {
     /// What the saved sign-ins are locked with, once they are. See
     /// `rclone::Signins`.
     config_pass: Mutex<Option<String>>,
+    /// Stands in for looking on this PC for a service's own app, in tests:
+    /// the service's id and the folders its app syncs.
+    official: Mutex<Option<(String, Vec<String>)>>,
 }
 
 impl Shared {
+    /// The folders a service's own app syncs on this PC, when it is here.
+    pub fn official_folders(&self, provider: &str) -> Vec<String> {
+        if let Some((id, folders)) = self.official.lock().unwrap().as_ref() {
+            return if id == provider { folders.clone() } else { Vec::new() };
+        }
+        crate::util::official_folders(provider, &|name| std::env::var(name).ok(), &|path| std::fs::read_to_string(path).ok())
+    }
+
+    /// For tests: act as though `provider`'s own app syncs `folders`.
+    pub fn set_official_folders(&self, provider: &str, folders: Vec<String>) {
+        *self.official.lock().unwrap() = Some((provider.to_string(), folders));
+    }
+
     /// Reads the settings. A setup from version 0.4 or earlier becomes the
     /// first account, and is saved in the current shape right away.
     pub fn open(data: PathBuf, test_mode: bool, host: Arc<dyn Host>) -> Arc<Shared> {
@@ -85,6 +101,7 @@ impl Shared {
             log_lock: Mutex::new(()),
             runtime: std::sync::OnceLock::new(),
             config_pass: Mutex::new(None),
+            official: Mutex::new(None),
         });
         if opened.migrated {
             shared.log(&format!(
@@ -432,6 +449,12 @@ impl Core {
 
     pub fn pair_dir(&self, id: &str) -> PathBuf {
         self.data.join("pairs").join(id)
+    }
+
+    /// Why a PC folder must not be synced with this account: the service's
+    /// own app on this PC already syncs it. None when it is clear.
+    pub fn official_folder_reason(&self, local: &str) -> Option<String> {
+        crate::util::official_folder_reason(self.provider.name, local, &self.shared.official_folders(self.provider.id), cfg!(windows))
     }
 
     pub fn log_path(&self) -> PathBuf {

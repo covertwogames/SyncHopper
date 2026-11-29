@@ -6,7 +6,8 @@
 //!
 //! * a file edited in the cloud that kept its size would never come down,
 //! * a file edited in both places at the same size would lose its cloud
-//!   version without a word, and
+//!   version without a word (and one edited in both places at different
+//!   sizes has no newer version to name the winner), and
 //! * rebuilding a folder's sync record would let the PC's copy replace the
 //!   cloud's wherever the two differ.
 //!
@@ -130,7 +131,7 @@ pub enum Step {
     /// cloud's version takes its place; if it changed too, both are kept.
     Fetch { path: String, pc_changed: bool },
     /// Both sides have the file, they differ, and nothing says which one is
-    /// newer: give each a name of its own so both are kept.
+    /// newer: the cloud's version gets a name of its own so both are kept.
     Apart { path: String },
     /// The PC's copy changed and kept its size, and the run ahead would not
     /// send it (a rebuild compares by size only): send it now.
@@ -215,17 +216,12 @@ pub fn with_conflict(path: &str, n: u32) -> String {
     }
 }
 
-/// Names for the two versions of a file that is kept twice: the PC's, then
-/// the cloud's. The lowest pair of numbers that `taken` says is free.
-pub fn conflict_names(path: &str, taken: impl Fn(&str) -> bool) -> (String, String) {
-    let mut n = 1;
-    loop {
-        let (a, b) = (with_conflict(path, n), with_conflict(path, n + 1));
-        if n > 99 || (!taken(&a) && !taken(&b)) {
-            return (a, b);
-        }
-        n += 2;
-    }
+/// The name for the cloud's version of a file that is kept twice. The PC's
+/// version keeps the plain name, as it does when the sync engine settles a
+/// conflict itself. The lowest number that `taken` says is free, so an
+/// earlier copy is never written over.
+pub fn conflict_name(path: &str, taken: impl Fn(&str) -> bool) -> String {
+    (1..1000).map(|n| with_conflict(path, n)).find(|name| !taken(name)).unwrap_or_else(|| with_conflict(path, 1000))
 }
 
 /// Whether two files hold the same bytes.
@@ -465,9 +461,10 @@ mod tests {
         assert_eq!(with_conflict("a.b/README", 1), "a.b/README.conflict1");
         assert_eq!(with_conflict(".env", 1), ".env.conflict1");
         assert_eq!(with_conflict("x.tar.gz", 1), "x.tar.conflict1.gz");
-        assert_eq!(conflict_names("d/a.txt", |_| false), ("d/a.conflict1.txt".into(), "d/a.conflict2.txt".into()));
+        assert_eq!(conflict_name("d/a.txt", |_| false), "d/a.conflict1.txt");
         // Earlier copies are never written over.
-        assert_eq!(conflict_names("d/a.txt", |p| p == "d/a.conflict2.txt"), ("d/a.conflict3.txt".into(), "d/a.conflict4.txt".into()));
+        assert_eq!(conflict_name("d/a.txt", |p| p == "d/a.conflict1.txt"), "d/a.conflict2.txt");
+        assert_eq!(conflict_name("d/a.txt", |p| p.ends_with("conflict1.txt") || p.ends_with("conflict2.txt")), "d/a.conflict3.txt");
     }
 
     #[test]

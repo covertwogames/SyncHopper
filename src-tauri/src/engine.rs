@@ -424,7 +424,7 @@ pub fn issue_kind(msg: &str) -> &'static str {
     if is_blocked_message(msg) {
         // The system won't run the engine. Not about any file or folder.
         "blocked"
-    } else if code("429") || has(&["too many requests"]) {
+    } else if code("429") || has(&["too many requests", "too_many_requests", "too_many_write_operations", "too many write operations"]) {
         "throttled"
     } else if is_auth_error(&l) || is_locked_signins(msg) {
         "auth"
@@ -718,13 +718,6 @@ struct Prepared {
     sent: HashSet<String>,
 }
 
-/// The file in rclone's "New or changed in both paths" line.
-fn both_changed_name(msg: &str) -> Option<String> {
-    let (_, rest) = msg.split_once("New or changed in both paths")?;
-    let name = rest.trim().strip_prefix("- ").unwrap_or(rest.trim()).trim();
-    (!name.is_empty()).then(|| name.to_string())
-}
-
 fn local_state(path: &Path) -> Result<Option<FileState>, String> {
     match std::fs::metadata(path) {
         Ok(m) if m.is_file() => {
@@ -760,7 +753,7 @@ const FILTERS_HEADER: &str = "# Written by SyncHopper. Change the ignore list in
 /// that are being left out (because they could not sync, or because the user
 /// chose to ignore them). A left-out folder, stored with a trailing slash,
 /// leaves out the folder and everything in it.
-pub fn filters_text(s: &Settings, pair: &Pair) -> String {
+pub fn filters_text(s: &Settings, pair: &Pair, provider: &Provider) -> String {
     // This first line must stay exactly as it is, old wording included. The
     // engine keeps a checksum of the whole file and rebuilds a folder's sync
     // record when it changes, which brings deleted files back. (The list is
@@ -768,6 +761,12 @@ pub fn filters_text(s: &Settings, pair: &Pair) -> String {
     let mut out = String::from(FILTERS_HEADER);
     for p in &s.ignore_patterns {
         out.push_str(&format!("- {p}\n"));
+    }
+    // Names the service itself will not store. Only some services have
+    // any, so for the rest the file is the same as it always was.
+    for line in provider.left_out {
+        out.push_str(line);
+        out.push('\n');
     }
     let mut paths: Vec<&str> = pair.skipped.iter().chain(pair.ignored.iter()).map(|k| k.path.as_str()).collect();
     paths.sort_unstable();
@@ -1213,6 +1212,9 @@ impl Engine {
         if let Some(why) = system_folder_reason(&local, cfg!(windows), &|name| std::env::var(name).ok()) {
             return Err(why);
         }
+        if let Some(why) = self.core.official_folder_reason(&local) {
+            return Err(why);
+        }
         let ln = norm_local(&local);
         let sep = std::path::MAIN_SEPARATOR;
         if paths_overlap(&ln, &norm_local(&self.core.data.to_string_lossy()), sep) {
@@ -1646,10 +1648,13 @@ impl Engine {
             "--max-lock".into(),
             "2m".into(),
             "--conflict-resolve".into(),
-            "newer".into(),
+            // A service that cannot say which version is newer: this PC's
+            // version keeps the name and the cloud's is saved next to it.
+            // Naming a winner also means nothing is renamed away, which
+            // rclone would count as a deleted file.
+            if self.core.provider.sizes_only { "path1".into() } else { "newer".into() },
             "--conflict-loser".into(),
-            // A service that cannot say which version is newer never has a
-            // loser to delete: both versions are kept.
+            // And it never has a loser to delete: both versions are kept.
             if s.conflict_policy == "newest" && !self.core.provider.sizes_only { "delete".into() } else { "num".into() },
             "--suffix-keep-extension".into(),
             "--max-delete".into(),
@@ -2477,12 +2482,6 @@ impl Engine {
         }
         let here = local_state(&local)?;
         if here.is_none() {
-            // A run that was cut short may already have put the two versions
-            // side by side. Then there is nothing left to do.
-            let theirs = Self::local_file(pair, &sizesonly::with_conflict(path, 2));
-            if theirs.is_file() && sizesonly::same_contents(fetched, &theirs).unwrap_or(false) {
-                return Ok(true);
-            }
             self.core.log(&format!("[{}] {path} was replaced in {cloud} and is gone from this PC. Bringing the new version down.", pair.local));
             sizesonly::put_in_place(fetched, &local).map_err(|e| e.to_string())?;
             return Ok(false);
@@ -2500,36 +2499,47 @@ impl Engine {
             self.keep_apart(rc, s, pair, path, listing, cancel).await?;
             return Ok(true);
         }
-        // Changed in both places. The PC's version and the cloud's each get
-        // a name of their own here; the sync that follows takes the plain
-        // name out of the cloud and sends both up.
-        let (mine, theirs) = sizesonly::conflict_names(path, |p| listing.contains_key(p) || Self::local_file(pair, p).exists());
-        self.core.log(&format!("[{}] {path} was changed on this PC and in {cloud}. Keeping both: {mine} (this PC) and {theirs} ({cloud}).", pair.local));
-        std::fs::rename(&local, Self::local_file(pair, &mine)).map_err(|e| e.to_string())?;
+        // Changed in both places. A run that was cut short may already have
+        // saved the cloud's version next to the PC's: then that is enough.
+        let mut n = 1;
+        loop {
+            let earlier = Self::local_file(pair, &sizesonly::with_conflict(path, n));
+            if !earlier.is_file() {
+                break;
+            }
+            if sizesonly::same_contents(fetched, &earlier).unwrap_or(false) {
+                return Ok(true);
+            }
+            n += 1;
+        }
+        // The PC's version keeps its name. The cloud's is saved next to it
+        // under a name of its own, and the sync that follows sends both up.
+        // Nothing is renamed away, so nothing looks deleted to the engine.
+        let theirs = sizesonly::conflict_name(path, |p| listing.contains_key(p) || Self::local_file(pair, p).exists());
+        self.core.log(&format!("[{}] {path} was changed on this PC and in {cloud}. Keeping both: this PC's keeps its name, and the one from {cloud} is saved as {theirs}.", pair.local));
         sizesonly::put_in_place(fetched, &Self::local_file(pair, &theirs)).map_err(|e| e.to_string())?;
         Ok(true)
     }
 
-    /// Before a rebuild: gives the PC's and the cloud's version of a file a
-    /// name of their own each, so the rebuild copies both across and neither
-    /// replaces the other.
+    /// Before a rebuild: gives the cloud's version of a file a name of its
+    /// own, so the rebuild copies both versions across and neither replaces
+    /// the other. The PC's version keeps the plain name.
     async fn keep_apart(&self, rc: &Rclone, s: &Settings, pair: &Pair, path: &str, listing: &Listing, cancel: &Cancel) -> Result<(), String> {
         let cloud = self.core.cloud();
-        let (mine, theirs) = sizesonly::conflict_names(path, |p| listing.contains_key(p) || Self::local_file(pair, p).exists());
-        self.core.log(&format!("[{}] {path} is different on this PC and in {cloud}. Keeping both: {mine} (this PC) and {theirs} ({cloud}).", pair.local));
-        // The PC's copy first: once it has its own name, nothing can be
-        // written over.
-        std::fs::rename(Self::local_file(pair, path), Self::local_file(pair, &mine)).map_err(|e| e.to_string())?;
+        let theirs = sizesonly::conflict_name(path, |p| listing.contains_key(p) || Self::local_file(pair, p).exists());
+        self.core.log(&format!("[{}] {path} is different on this PC and in {cloud}. Keeping both: this PC's keeps its name, and the one from {cloud} is saved as {theirs}.", pair.local));
         let mut args = vec!["moveto".to_string(), self.remote_file(pair, path), self.remote_file(pair, &theirs)];
         args.extend(Self::engine_flags(s));
         match Self::run_quiet(rc, args, cancel).await {
+            Ok(()) => Ok(()),
             Err(e) if e == "cancelled" => Err(e),
             Err(e) => {
-                // Both are still kept: the cloud's just keeps its plain name.
-                self.core.log(&format!("[{}] Could not rename {path} in {cloud}, so it keeps its name there. ({e})", pair.local));
-                Ok(())
+                // The cloud's file could not be renamed, so the PC's is
+                // instead. Both are still kept; only the names are the
+                // other way round. If that fails too, nothing is synced.
+                self.core.log(&format!("[{}] Could not rename {path} in {cloud}, so this PC's copy is the one renamed, to {theirs}. ({e})", pair.local));
+                std::fs::rename(Self::local_file(pair, path), Self::local_file(pair, &theirs)).map_err(|e| e.to_string())
             }
-            Ok(()) => Ok(()),
         }
     }
 
@@ -2660,7 +2670,7 @@ impl Engine {
                 self.inner.lock().unwrap().current = None;
                 return;
             };
-            let text = filters_text(&s, &pair);
+            let text = filters_text(&s, &pair, self.core.provider);
             let filters_new = std::fs::read_to_string(&filters).map(|old| old != text).unwrap_or(true);
             let soft = std::mem::take(&mut soft_filters) && !want_resync && !pair.needs_resync;
             if filters_new {
@@ -2732,8 +2742,6 @@ impl Engine {
             let id = pair.id.clone();
             let label = pair.local.clone();
             let mut found: Vec<String> = Vec::new();
-            // The file rclone last said was changed in both places.
-            let mut in_both: Option<String> = None;
             // Files rclone counted as modified on each side: PC, Koofr.
             let mut modified: [Option<u64>; 2] = [None, None];
             let res: RunResult = rc
@@ -2750,21 +2758,8 @@ impl Engine {
                     if line.msg.starts_with("The winner is") && !line.object.is_empty() && !found.contains(&line.object) {
                         found.push(line.object.clone());
                     }
-                    if sizes_only {
-                        // With no times to go by rclone names no winner. It
-                        // says which file, then that it is renaming both.
-                        if let Some(name) = both_changed_name(&line.msg) {
-                            in_both = Some(name);
-                        } else if line.msg.contains("Renaming Path1 copy") {
-                            if let Some(name) = in_both.take() {
-                                if !found.contains(&name) {
-                                    found.push(name);
-                                }
-                            }
-                        }
-                        if !line.object.is_empty() && ["Copied", "Moved", "Renamed", "Updated"].iter().any(|w| line.msg.starts_with(w)) {
-                            touched.insert(line.object.clone());
-                        }
+                    if sizes_only && !line.object.is_empty() && ["Copied", "Moved", "Renamed", "Updated"].iter().any(|w| line.msg.starts_with(w)) {
+                        touched.insert(line.object.clone());
                     }
                     if !line.msg.starts_with("Bisyncing with Comparison Settings") {
                         let object = if line.object.is_empty() { String::new() } else { format!("{}: ", line.object) };
@@ -2830,7 +2825,8 @@ impl Engine {
                     let name = file_name(&pair.local);
                     self.notify_flagged(&pair.id, &name);
                     if conflict_count > 0 && sizes_only {
-                        self.core.notify(Notice::Problem, &format!("{name}: files changed in both places"), "Both versions were kept, with \"conflict\" in their names.");
+                        let body = format!("Both versions were kept. This PC's kept its name, and the one from {} has \"conflict\" in its name.", self.core.cloud());
+                        self.core.notify(Notice::Problem, &format!("{name}: files changed in both places"), &body);
                     } else if conflict_count > 0 && s.conflict_policy != "newest" {
                         self.core.notify(
                             Notice::Problem,
@@ -3164,12 +3160,6 @@ mod tests {
         assert_eq!(parse_change_summary("Path1:  120 changes:    0 new,  120 modified,    0 deleted"), Some(("pc", 120)));
         assert_eq!(parse_change_summary("(Modified:    3 newer,    0 older,    3 larger,    0 smaller)"), None);
         assert_eq!(parse_change_summary("Path1 checking for diffs"), None);
-        // The line that names a file changed on both sides, as rclone words
-        // it for a service with no times to pick a winner by.
-        assert_eq!(both_changed_name("- WARNING           New or changed in both paths                - k5.txt").as_deref(), Some("k5.txt"));
-        assert_eq!(both_changed_name("- WARNING           New or changed in both paths                - Budget/2027 plan - final.xlsx").as_deref(), Some("Budget/2027 plan - final.xlsx"));
-        assert_eq!(both_changed_name("- Path1             Renaming Path1 copy                         - /pc/k5.conflict1.txt"), None);
-        assert_eq!(both_changed_name("New or changed in both paths"), None);
     }
 
     #[test]
@@ -3196,6 +3186,9 @@ mod tests {
         let koofr = |code: u32| format!("Failed to copy: Invalid response status! Got {code}, expected 200; headers: map[Content-Length:[42]], content: x");
         assert_eq!(issue_kind(&koofr(429)), "throttled");
         assert_eq!(issue_kind("HTTP 429: Too Many Requests"), "throttled");
+        // Dropbox says it in its own words.
+        assert_eq!(issue_kind("Failed to copy: upload failed: too_many_write_operations/.."), "throttled");
+        assert_eq!(issue_kind("couldn't list files: too_many_requests/..."), "throttled");
         assert_eq!(issue_kind(&koofr(400)), "rejected");
         assert_eq!(issue_kind(&koofr(503)), "server");
         // Secure connection problems, as Go words them.
@@ -3380,10 +3373,10 @@ mod tests {
 
         // Ignoring moves the entry without changing the filter file; un-ignoring
         // brings it back as due for a retry.
-        let before = filters_text(&core.settings(), &get());
+        let before = filters_text(&core.settings(), &get(), &KOOFR);
         engine.ignore_file("p1", "new.txt").unwrap();
         assert_eq!(get().ignored.len(), 1);
-        assert_eq!(filters_text(&core.settings(), &get()), before);
+        assert_eq!(filters_text(&core.settings(), &get(), &KOOFR), before);
         assert!(engine.ignore_file("p1", "nope.txt").is_err());
 
         // A name Koofr refuses is called that, whatever the error said, and
@@ -3485,7 +3478,7 @@ mod tests {
         p.skipped.push(Skipped { path: "sub dir/we[ird] name.txt".into(), ..Default::default() });
         p.skipped.push(Skipped { path: "Party \u{1F389}/".into(), kind: "koofr_name".into(), ..Default::default() });
         p.ignored.push(Skipped { path: "old*/".into(), ..Default::default() });
-        let t = filters_text(&s, &p);
+        let t = filters_text(&s, &p, &KOOFR);
         assert!(t.contains("- ~$*\n"));
         assert!(t.contains("- /sub dir/we\\[ird\\] name.txt\n"));
         // A left-out folder leaves out everything in it, and the folder too.
@@ -3516,12 +3509,31 @@ mod tests {
         // What 0.4.1 writes for a folder with the default ignore list and
         // nothing left out. A single changed byte here makes every folder
         // of every installed copy rebuild its sync record after an update.
-        let text = filters_text(&Settings::default(), &Pair::default());
+        let text = filters_text(&Settings::default(), &Pair::default(), &KOOFR);
         let expected = "# Written by SyncHopper. Change the ignore list in Advanced settings.\n- ~$*\n- *.tmp\n- Thumbs.db\n- desktop.ini\n- .DS_Store\n- *.partial\n- *.crdownload\n";
         assert_eq!(text, expected);
         // The checksum the engine stored next to it on a real 0.4.1 setup.
         use md5::{Digest, Md5};
         let sum: String = Md5::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
         assert_eq!(sum, "4780c0569c9e1ac03f1e624cf585ddaf");
+        // Every service but Dropbox still gets exactly that.
+        for p in crate::providers::ALL.iter().filter(|p| p.id != "dropbox") {
+            assert_eq!(filters_text(&Settings::default(), &Pair::default(), p), expected, "{}", p.id);
+        }
+    }
+
+    #[test]
+    fn a_dropbox_folder_also_leaves_out_the_names_dropbox_refuses() {
+        let mut pair = Pair::default();
+        pair.skipped.push(crate::config::Skipped { path: "Old/Archive".into(), ..Default::default() });
+        let text = filters_text(&Settings::default(), &pair, &crate::providers::DROPBOX);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[0], FILTERS_HEADER.trim_end());
+        // After the user's own ignore list and before the folders left out.
+        let at = lines.iter().position(|l| l.contains("(?i)")).expect("the Dropbox line is there");
+        assert_eq!(lines[at], r"- {{(?i)(^|.*/)(desktop\.ini|thumbs\.db|\.ds_store|\.dropbox|\.dropbox\.attr)}}");
+        assert_eq!(lines[at - 1], "- *.crdownload");
+        assert!(lines[at + 1..].iter().any(|l| l.contains("Old/Archive")), "{text}");
+        assert_eq!(text.matches("(?i)").count(), 1);
     }
 }

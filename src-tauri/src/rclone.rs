@@ -1170,7 +1170,7 @@ pub fn friendly_known(p: &Provider, raw: &str) -> Option<String> {
         BLOCKED_TEXT.to_string()
     } else if is_locked_signins(raw) {
         LOCKED_SIGNINS_TEXT.to_string()
-    } else if code("429") || has(&["too many requests"]) {
+    } else if code("429") || has(&["too many requests", "too_many_requests", "too_many_write_operations", "too many write operations"]) {
         format!("{cloud} says SyncHopper is sending too many requests. {}", throttle_hint(p))
     } else if is_auth_error(&l) {
         format!("{cloud} did not accept the saved sign-in. Open this account's settings and choose Reconnect.")
@@ -1229,6 +1229,9 @@ pub fn is_auth_error(words: &str) -> bool {
             // Drime, and other services that sign in with a token
             "unauthenticated",
             "invalid token",
+            // Dropbox, once the account has taken the app's access away
+            "invalid_access_token",
+            "expired_access_token",
         ]
         .iter()
         .any(|w| words.contains(w))
@@ -1486,6 +1489,18 @@ mod tests {
         ] {
             assert!(is_auth_error(&error_words(raw)), "{raw}");
             assert!(friendly_error(&crate::providers::PCLOUD, raw).starts_with("pCloud did not accept the saved sign-in."), "{raw}");
+        }
+        for raw in [
+            "Failed to create file system for \"shacct2:\": invalid_access_token/...",
+            "couldn't fetch token: invalid_grant: maybe token expired? - try refreshing with \"rclone config reconnect shacct2:\"",
+            "upload failed: expired_access_token/..",
+        ] {
+            assert!(is_auth_error(&error_words(raw)), "{raw}");
+            assert!(friendly_error(&crate::providers::DROPBOX, raw).starts_with("Dropbox did not accept the saved sign-in."), "{raw}: {}", friendly_error(&crate::providers::DROPBOX, raw));
+        }
+        // Dropbox's way of saying slow down, in both of its wordings.
+        for raw in ["too_many_requests/...", "too_many_write_operations/..", "Failed to copy: upload failed: too_many_write_operations/"] {
+            assert_eq!(friendly_error(&crate::providers::DROPBOX, raw), "Dropbox says SyncHopper is sending too many requests. SyncHopper waits and tries again by itself.", "{raw}");
         }
         let locked = "CRITICAL: Failed to load config file \"C:\\Users\\r\\AppData\\Local\\x\\rclone.conf\": unable to decrypt configuration and not allowed to ask for password - set RCLONE_CONFIG_PASS to your configuration password";
         assert!(is_locked_signins(locked));

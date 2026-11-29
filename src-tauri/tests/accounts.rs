@@ -237,7 +237,7 @@ async fn two_accounts_sync_side_by_side_and_keep_to_their_own_folders() {
     assert_eq!(list[1]["cloud"], "pCloud");
     assert_eq!(list[1]["pairs"].as_array().unwrap().len(), 2);
     assert_eq!(list[2]["setup_complete"], false);
-    assert_eq!(snap["providers"].as_array().unwrap().len(), 5);
+    assert_eq!(snap["providers"].as_array().unwrap().len(), 6);
     assert_eq!(rig.hub.status_line(), "SyncHopper: up to date");
     let report = rig.hub.diagnostics();
     assert!(report.contains("Accounts: 3") && report.contains("Account: pCloud") && !report.contains("tester@example.com"), "{report}");
@@ -1056,7 +1056,163 @@ async fn a_kdrive_account_needs_its_number_and_keeps_it_for_reconnecting() {
     let (other, _) = rig.hub.add_account("pcloud", SignIn::default()).await.unwrap();
     assert_eq!(rig.hub.shared.account(&other).unwrap().kdrive, "");
     let listed: Vec<String> = rig.hub.snapshot()["providers"].as_array().unwrap().iter().map(|p| p["id"].as_str().unwrap().to_string()).collect();
-    assert_eq!(listed, vec!["koofr", "pcloud", "filen", "kdrive", "drime"]);
+    assert_eq!(listed, vec!["koofr", "pcloud", "filen", "kdrive", "drime", "dropbox"]);
+}
+
+// ----- Dropbox ------------------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_engine_starts_a_dropbox_sign_in_without_asking_anything_more() {
+    // As far as it can go without Dropbox: the engine opens its sign-in page
+    // on this PC and waits, that page sends the browser on to Dropbox's own
+    // sign-in, and Paper documents are set to stay hidden.
+    let dir = tempfile::tempdir().unwrap();
+    let trial = dir.path().join("signin-d.conf");
+    let pass = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
+    let probe = rclone::Rclone { exe: "rclone".into(), config: trial.clone(), cache: dir.path().join("cache"), extra: Vec::new(), pass: Some(pass.into()) };
+    probe.write_signins("").unwrap();
+    let cancel = synchopper_lib::util::Cancel::default();
+    let link = Arc::new(std::sync::Mutex::new(None::<String>));
+    let (seen, stop) = (link.clone(), cancel.clone());
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(40),
+        probe.browser_sign_in("shacctd", providers::DROPBOX.kind, providers::DROPBOX.signin_extra, &cancel, move |l| {
+            *seen.lock().unwrap() = Some(l.to_string());
+            let (l, stop) = (l.to_string(), stop.clone());
+            let seen = seen.clone();
+            tokio::spawn(async move {
+                let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+                if let Ok(res) = client.get(&l).send().await {
+                    let to = res.headers().get("location").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+                    *seen.lock().unwrap() = Some(format!("{l} -> {to}"));
+                }
+                stop.cancel();
+            });
+        }),
+    )
+    .await
+    .expect("the engine did not wait on a question");
+    assert_eq!(result, Err(rclone::SIGN_IN_CANCELLED.to_string()));
+    let seen = link.lock().unwrap().clone().expect("the engine gave a sign-in link");
+    let (page, to) = seen.split_once(" -> ").expect("the sign-in page answered");
+    assert!(page.starts_with("http://127.0.0.1:53682/auth?state="), "{page}");
+    assert!(to.starts_with("https://www.dropbox.com/oauth2/authorize?") && to.contains("redirect_uri=http%3A%2F%2Flocalhost%3A53682%2F") && to.contains("response_type=code"), "{to}");
+    // Asked for so the sign-in keeps working without signing in again.
+    assert!(to.contains("token_access_type=offline"), "{to}");
+    assert!(rclone::config_locked(&trial), "the trial file is still locked");
+    let noted = probe.signins().await.unwrap();
+    assert_eq!(rclone::section(&noted, "shacctd").as_deref(), Some("type = dropbox\nskip_exports = true"), "{noted}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dropbox_account_stays_out_of_the_dropbox_apps_own_folder() {
+    let rig = HubRig::new();
+    let official = rig.path("pc/Dropbox");
+    std::fs::create_dir_all(official.join("Photos")).unwrap();
+    std::fs::create_dir_all(rig.path("pc/Elsewhere/Docs")).unwrap();
+    rig.hub.shared.set_official_folders("dropbox", vec![official.to_string_lossy().to_string()]);
+
+    // File Explorer already has a "Dropbox", so this one says whose it is.
+    let (id, _) = rig.hub.add_account("dropbox", SignIn::default()).await.unwrap();
+    let account = rig.hub.shared.account(&id).unwrap();
+    assert_eq!((account.provider.as_str(), account.name.as_str(), account.drive_letter.as_str()), ("dropbox", "Dropbox (SyncHopper)", "X"));
+    let app = rig.hub.app(&id).unwrap();
+    assert_eq!(app.core.cloud(), "Dropbox");
+
+    // Setup turns down the Dropbox app's folder, a folder in it, and a
+    // folder that holds it. Nothing is saved by a refusal.
+    let inside = "This folder is inside the Dropbox app's own folder, which the Dropbox app already syncs with Dropbox. Syncing it with SyncHopper too would have the two apps working against each other. Choose a folder outside it.";
+    let itself = "This folder is the Dropbox app's own folder, which the Dropbox app already syncs with Dropbox. Syncing it with SyncHopper too would have the two apps working against each other. Choose a folder outside it.";
+    let holds = "The Dropbox app's own folder is inside this folder, and the Dropbox app already syncs it with Dropbox. Syncing it with SyncHopper too would have the two apps working against each other. Choose a folder that does not hold it.";
+    assert_eq!(app.finish_setup(rig.choices("pc/Dropbox", &[])).await.unwrap_err(), itself);
+    assert_eq!(app.finish_setup(rig.choices("pc/Dropbox/Photos", &[])).await.unwrap_err(), inside);
+    assert_eq!(app.finish_setup(rig.choices("pc", &[])).await.unwrap_err(), holds);
+    assert!(!app.core.settings().setup_complete);
+    assert_eq!(app.core.settings().base_folder, "");
+    app.finish_setup(rig.choices("pc/SyncHopper/Dropbox", &[])).await.unwrap();
+
+    // So does adding a folder, by either road.
+    assert_eq!(app.engine.add_pair(&official.join("Photos").to_string_lossy(), "Photos").unwrap_err(), inside);
+    assert_eq!(app.engine.add_pair(&official.to_string_lossy(), "All").unwrap_err(), itself);
+    assert_eq!(app.engine.add_pair(&rig.path("pc").to_string_lossy(), "All").unwrap_err(), holds);
+    assert!(app.engine.pair_views().is_empty());
+    app.request_add_folder(&official.join("Photos").to_string_lossy());
+    assert_eq!(app.snapshot()["add_request"]["blocked"], inside);
+    app.clear_add_request();
+    app.request_add_folder(&rig.path("pc/Elsewhere/Docs").to_string_lossy());
+    assert!(app.snapshot()["add_request"]["blocked"].is_null(), "{}", app.snapshot()["add_request"]);
+    app.clear_add_request();
+
+    // Another service's account may use those folders: only Dropbox's own
+    // app and a Dropbox account would be syncing the same thing twice.
+    let koofr = rig.add("koofr", "pc/Koofr", &[]).await;
+    koofr.request_add_folder(&official.join("Photos").to_string_lossy());
+    assert!(koofr.snapshot()["add_request"]["blocked"].is_null(), "{}", koofr.snapshot()["add_request"]);
+    assert_eq!(koofr.core.official_folder_reason(&official.to_string_lossy()), None);
+
+    // A second Dropbox account gets a name of its own too.
+    let (second, _) = rig.hub.add_account("dropbox", SignIn::default()).await.unwrap();
+    assert_eq!(rig.hub.shared.account(&second).unwrap().name, "Dropbox (SyncHopper) 2");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dropbox_account_without_the_dropbox_app_is_plain_dropbox() {
+    let rig = HubRig::new();
+    rig.hub.shared.set_official_folders("dropbox", Vec::new());
+    let (id, _) = rig.hub.add_account("dropbox", SignIn::default()).await.unwrap();
+    assert_eq!(rig.hub.shared.account(&id).unwrap().name, "Dropbox");
+    let app = rig.hub.app(&id).unwrap();
+    std::fs::create_dir_all(rig.path("pc/Dropbox")).unwrap();
+    app.finish_setup(rig.choices("pc/Dropbox", &[])).await.unwrap();
+    assert!(app.core.settings().setup_complete);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dropbox_folder_syncs_and_leaves_out_the_names_dropbox_refuses() {
+    let rig = HubRig::new();
+    rig.hub.shared.set_official_folders("dropbox", Vec::new());
+    let (id, _) = rig.hub.add_account("dropbox", SignIn::default()).await.unwrap();
+    let app = rig.hub.app(&id).unwrap();
+    let cloud = rig.cloud(&id);
+    write(&cloud.join("Docs/from-dropbox.txt"), "down");
+    write(&cloud.join("Docs/Sub/.dropbox"), "cloud marker");
+    let pc = rig.path("pc/Dropbox/Docs");
+    write(&pc.join("report.docx"), "up");
+    // Names Dropbox will not store, in whatever capitals, at any depth.
+    for refused in ["DESKTOP.INI", "Thumbs.DB", ".ds_store", ".dropbox", ".dropbox.attr", "Sub/Desktop.ini", "Sub/.Dropbox.Attr"] {
+        write(&pc.join(refused), "pc only");
+    }
+    // Names that only look like them go up as usual.
+    for fine in ["my desktop.ini.txt", "notes.dropbox", "Sub/thumbs.db.bak", "My .dropbox notes/a.txt"] {
+        write(&pc.join(fine), "goes up");
+    }
+    app.finish_setup(rig.choices("pc/Dropbox", &["Docs"])).await.unwrap();
+    settled(&app).await;
+    assert_eq!(read(&pc.join("from-dropbox.txt")), "down");
+    assert_eq!(read(&cloud.join("Docs/report.docx")), "up");
+    for fine in ["my desktop.ini.txt", "notes.dropbox", "Sub/thumbs.db.bak", "My .dropbox notes/a.txt"] {
+        assert_eq!(read(&cloud.join("Docs").join(fine)), "goes up", "{fine}");
+    }
+    for refused in ["DESKTOP.INI", "Thumbs.DB", ".ds_store", ".dropbox", ".dropbox.attr", "Sub/Desktop.ini", "Sub/.Dropbox.Attr"] {
+        assert!(!cloud.join("Docs").join(refused).exists(), "{refused} was sent");
+        assert_eq!(read(&pc.join(refused)), "pc only", "{refused} was touched on the PC");
+    }
+    // And one already in Dropbox is not brought down either.
+    assert!(!pc.join("Sub/.dropbox").exists(), "a refused name was brought down");
+    let view = &app.engine.pair_views()[0];
+    assert_eq!(view.phase, Phase::Ok);
+    assert!(view.files.is_empty() && view.error.is_none() && view.waiting.is_none(), "nothing is reported as a problem: {:?} {:?}", view.error, view.waiting);
+
+    // A later change still syncs, and the left-out names stay left out.
+    tick().await;
+    write(&pc.join("report.docx"), "up again, longer");
+    write(&pc.join("Sub/THUMBS.DB"), "pc only");
+    app.engine.sync_now(None);
+    let a = app.clone();
+    wait_for("the change to go up", 60, move || !a.engine.busy() && read(&cloud.join("Docs/report.docx")) == "up again, longer").await;
+    settled(&app).await;
+    assert!(!rig.cloud(&id).join("Docs/Sub/THUMBS.DB").exists());
+    assert_eq!(app.engine.pair_views()[0].phase, Phase::Ok);
 }
 
 // ----- account colors ---------------------------------------------------------
