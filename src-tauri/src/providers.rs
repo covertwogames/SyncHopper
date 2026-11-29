@@ -40,6 +40,12 @@ pub struct Provider {
     /// then keeps its own record of the cloud side (see `sizesonly`), and
     /// "Newest wins" cannot apply.
     pub sizes_only: bool,
+    /// Settings the engine is given when the account signs in, besides the
+    /// sign-in itself. None of them is a secret.
+    pub signin_extra: &'static [(&'static str, &'static str)],
+    /// Lines added to every synced folder's ignore list: names the service
+    /// will not store, left out so they are never tried and never reported.
+    pub left_out: &'static [&'static str],
 }
 
 pub const KOOFR: Provider = Provider {
@@ -55,6 +61,8 @@ pub const KOOFR: Provider = Provider {
     letter: "K",
     asks_drive: false,
     sizes_only: false,
+    signin_extra: &[],
+    left_out: &[],
 };
 
 pub const PCLOUD: Provider = Provider {
@@ -70,6 +78,8 @@ pub const PCLOUD: Provider = Provider {
     letter: "P",
     asks_drive: false,
     sizes_only: false,
+    signin_extra: &[],
+    left_out: &[],
 };
 
 pub const FILEN: Provider = Provider {
@@ -85,6 +95,8 @@ pub const FILEN: Provider = Provider {
     letter: "F",
     asks_drive: false,
     sizes_only: false,
+    signin_extra: &[],
+    left_out: &[],
 };
 
 /// Infomaniak's kDrive. Signs in on Infomaniak's own page, and needs to be
@@ -102,6 +114,8 @@ pub const KDRIVE: Provider = Provider {
     letter: "I",
     asks_drive: true,
     sizes_only: false,
+    signin_extra: &[],
+    left_out: &[],
 };
 
 /// Drime. Signs in with a token made in Drime's settings. Drime tells other
@@ -120,10 +134,38 @@ pub const DRIME: Provider = Provider {
     letter: "R",
     asks_drive: false,
     sizes_only: true,
+    signin_extra: &[],
+    left_out: &[],
+};
+
+/// Dropbox. Signs in on Dropbox's own page, through the engine's own
+/// registration with Dropbox, so that page names rclone.
+///
+/// Dropbox Paper documents are hidden: the engine can only fetch them as
+/// converted copies and cannot send them back, which has no place in a
+/// two-way sync. And the names Dropbox itself refuses to store are left out
+/// of every synced folder, in any mix of capitals, so they are never tried.
+pub const DROPBOX: Provider = Provider {
+    id: "dropbox",
+    name: "Dropbox",
+    kind: "dropbox",
+    sign_in: "browser",
+    http2_default: true,
+    http2_choice: false,
+    request_limit: None,
+    max_path: None,
+    refuses_emoji: false,
+    // Not D: a PC often has a disc drive or card reader there, which looks
+    // free while it is empty.
+    letter: "X",
+    asks_drive: false,
+    sizes_only: false,
+    signin_extra: &[("skip_exports", "true")],
+    left_out: &[r"- {{(?i)(^|.*/)(desktop\.ini|thumbs\.db|\.ds_store|\.dropbox|\.dropbox\.attr)}}"],
 };
 
 /// In the order the Add cloud provider screen lists them.
-pub static ALL: [&Provider; 5] = [&KOOFR, &PCLOUD, &FILEN, &KDRIVE, &DRIME];
+pub static ALL: [&Provider; 6] = [&KOOFR, &PCLOUD, &FILEN, &KDRIVE, &DRIME, &DROPBOX];
 
 /// The kDrive's number, from what someone typed or pasted: the number
 /// itself, or the address of the kDrive in a browser, which has the number
@@ -168,9 +210,16 @@ mod tests {
         assert_eq!((get("drime").name, get("drime").sign_in, get("drime").kind), ("Drime", "token", "drime"));
         // Only Drime gets the sizes-only care, and every id is its own.
         assert_eq!(ALL.iter().filter(|p| p.sizes_only).map(|p| p.id).collect::<Vec<_>>(), vec!["drime"]);
+        assert_eq!((get("dropbox").name, get("dropbox").sign_in, get("dropbox").kind, get("dropbox").sizes_only), ("Dropbox", "browser", "dropbox", false));
+        assert_eq!(get("dropbox").signin_extra, &[("skip_exports", "true")]);
+        // Only Dropbox adds to the ignore list, so no other account's
+        // folders have their sync record rebuilt by this.
+        assert_eq!(ALL.iter().filter(|p| !p.left_out.is_empty()).map(|p| p.id).collect::<Vec<_>>(), vec!["dropbox"]);
+        assert!(ALL.iter().all(|p| p.left_out.iter().all(|l| l.starts_with("- "))));
         let mut ids: Vec<&str> = ALL.iter().map(|p| p.id).collect();
+        ids.sort_unstable();
         ids.dedup();
-        assert_eq!(ids.len(), ALL.len());
+        assert_eq!(ids.len(), ALL.len(), "every service has an id of its own");
     }
 
     #[test]

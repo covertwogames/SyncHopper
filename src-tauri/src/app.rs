@@ -1034,7 +1034,8 @@ impl App {
                 if probe.pass.is_some() {
                     probe.write_signins("")?;
                 }
-                let extra: Vec<(&str, &str)> = drive.map(|d| ("drive_id", d)).into_iter().collect();
+                let mut extra: Vec<(&str, &str)> = p.signin_extra.to_vec();
+                extra.extend(drive.map(|d| ("drive_id", d)));
                 self.browser_sign_in(probe, name, &extra).await?
             }
             "keys" => {
@@ -1201,6 +1202,10 @@ impl App {
             return Err("Pick where to keep your folders on this PC.".into());
         }
         if !base.is_empty() {
+            // Not where the service's own app already syncs.
+            if let Some(why) = self.core.official_folder_reason(&base) {
+                return Err(why);
+            }
             // Each account keeps its folders in a place of its own.
             let nb = norm_local(&base);
             let sep = std::path::MAIN_SEPARATOR;
@@ -1487,6 +1492,8 @@ impl App {
         } else if let Some(p) = s.pairs.iter().find(|p| holds(&nl, &norm_local(&p.local))) {
             Some(format!("This folder holds \"{}\", which is already synced with {cloud}. Pick a folder that doesn't overlap it.", file_name(&p.local)))
         } else if let Some(why) = system_folder_reason(&local, cfg!(windows), &|n| std::env::var(n).ok()) {
+            Some(why)
+        } else if let Some(why) = self.core.official_folder_reason(&local) {
             Some(why)
         } else if !Path::new(&local).is_dir() {
             Some("That folder doesn't exist any more.".to_string())
@@ -1785,7 +1792,9 @@ impl Hub {
         let account = Account {
             id: id.clone(),
             provider: p.id.to_string(),
-            name: self.free_name(p.name),
+            // Where the service's own app is on this PC, File Explorer
+            // already has an entry with the service's name.
+            name: self.free_name(&if self.shared.official_folders(p.id).is_empty() { p.name.to_string() } else { format!("{} (SyncHopper)", p.name) }),
             remote: id.clone(),
             sidebar_slot: (0..platform::SIDEBAR_CLSIDS.len()).find(|n| !slots.contains(n)),
             color: colors::next_free(&accounts.iter().map(|a| a.color.as_str()).collect::<Vec<_>>()).to_string(),

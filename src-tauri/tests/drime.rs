@@ -176,25 +176,27 @@ async fn a_file_changed_in_both_places_is_kept_twice_whatever_the_setting() {
     write(&rig.cloud("Docs/sub/grew.txt"), "from the cloud, longer");
     rig.sync(&id).await;
 
+    // On both sides: this PC's version under the plain name, and the
+    // cloud's next to it. The same rule whether or not the size changed.
     for side in [rig.pc("Docs"), rig.cloud("Docs")] {
-        assert!(!side.join("same.txt").exists(), "the plain name is gone, as with any conflict\n{}", rig.state());
-        assert_eq!(read(&side.join("same.conflict1.txt")), "PC!!!", "{}", rig.state());
-        assert_eq!(read(&side.join("same.conflict2.txt")), "CLOUD", "{}", rig.state());
-        assert!(!side.join("sub/grew.txt").exists());
-        assert_eq!(read(&side.join("sub/grew.conflict1.txt")), "from the PC");
-        assert_eq!(read(&side.join("sub/grew.conflict2.txt")), "from the cloud, longer");
+        assert_eq!(read(&side.join("same.txt")), "PC!!!", "{}", rig.state());
+        assert_eq!(read(&side.join("same.conflict1.txt")), "CLOUD", "{}", rig.state());
+        assert_eq!(read(&side.join("sub/grew.txt")), "from the PC", "{}", rig.state());
+        assert_eq!(read(&side.join("sub/grew.conflict1.txt")), "from the cloud, longer", "{}", rig.state());
     }
     let mut listed = rig.app.engine.pair_views()[0].conflicts.clone();
     listed.sort();
     assert_eq!(listed, vec!["same.txt".to_string(), "sub/grew.txt".to_string()], "{}", rig.state());
     let notes = rig.host.notes.lock().unwrap().clone();
-    assert!(notes.iter().any(|(t, b)| t.contains("changed in both places") && b.contains("Both versions were kept")), "{notes:?}");
+    assert!(notes.iter().any(|(t, b)| t.contains("changed in both places") && b == "Both versions were kept. This PC's kept its name, and the one from Drime has \"conflict\" in its name."), "{notes:?}");
+    assert!(rig.app.engine.pair_views()[0].approval.is_none(), "keeping both versions never looks like deleting a file");
 
     // Settled: the next checks change nothing more.
     tick().await;
     rig.sync(&id).await;
     assert_eq!(names(&rig.pc("Docs")), names(&rig.cloud("Docs")));
-    assert_eq!(names(&rig.pc("Docs")).iter().filter(|n| n.contains("conflict")).count(), 2, "{}", rig.state());
+    assert_eq!(names(&rig.pc("Docs")).iter().filter(|n| n.contains("conflict")).count(), 1, "{}", rig.state());
+    assert_eq!(names(&rig.pc("Docs/sub")), vec!["grew.conflict1.txt".to_string(), "grew.txt".to_string()], "{}", rig.state());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -255,9 +257,8 @@ async fn the_first_sync_of_two_full_folders_keeps_both_versions_of_what_differs(
     let _id = rig.start().await;
 
     for side in [rig.pc("Docs"), rig.cloud("Docs")] {
-        assert_eq!(read(&side.join("report.conflict1.txt")), "old draft", "{}", rig.state());
-        assert_eq!(read(&side.join("report.conflict2.txt")), "finished report, much longer", "{}", rig.state());
-        assert!(!side.join("report.txt").exists());
+        assert_eq!(read(&side.join("report.txt")), "old draft", "{}", rig.state());
+        assert_eq!(read(&side.join("report.conflict1.txt")), "finished report, much longer", "{}", rig.state());
         assert_eq!(read(&side.join("only-here.txt")), "pc");
         assert_eq!(read(&side.join("only-there.txt")), "cloud");
     }
@@ -292,9 +293,8 @@ async fn rebuilding_the_sync_record_passes_on_each_sides_changes_instead_of_trus
         assert_eq!(read(&side.join("cloud-same.txt")), "CLOUD", "{}", rig.state());
         assert_eq!(read(&side.join("pc-grew.txt")), "the PC's longer version", "{}", rig.state());
         assert_eq!(read(&side.join("pc-same.txt")), "PC!!!", "{}", rig.state());
-        assert_eq!(read(&side.join("both.conflict1.txt")), "PC side", "{}", rig.state());
-        assert_eq!(read(&side.join("both.conflict2.txt")), "cloud side, longer", "{}", rig.state());
-        assert!(!side.join("both.txt").exists());
+        assert_eq!(read(&side.join("both.txt")), "PC side", "{}", rig.state());
+        assert_eq!(read(&side.join("both.conflict1.txt")), "cloud side, longer", "{}", rig.state());
     }
     assert_eq!(rig.app.engine.pair_views()[0].conflicts, vec!["both.txt".to_string()]);
     // A rebuild sends only what changed, not the folder all over again.
@@ -325,4 +325,84 @@ async fn when_the_service_is_away_nothing_is_guessed() {
     assert_eq!(rig.record(&id), before, "the record is only replaced after a sync that went through");
     assert_eq!(read(&rig.pc("Docs/a.txt")), "AAA");
     assert!(!names(&rig.pc("Docs")).iter().any(|n| n.contains("conflict")), "{}", rig.state());
+}
+
+/// What version 0.4.93 got wrong on a real PC: in a folder holding a single
+/// file, keeping both versions renamed the PC's copy away, the engine took
+/// that for "1 of 1 files deleted", and the check before deleting came up in
+/// place of the conflict. Nothing is renamed away any more.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_conflict_in_a_folder_with_one_file_never_asks_about_deleting() {
+    let rig = DrimeRig::new().await;
+    write(&rig.cloud("Docs/test.txt"), "bbbb");
+    let id = rig.start().await;
+
+    // The same size on both sides.
+    tick().await;
+    write(&rig.cloud("Docs/test.txt"), "dddd");
+    write(&rig.pc("Docs/test.txt"), "cccc");
+    rig.sync(&id).await;
+    let v = rig.app.engine.pair_views().remove(0);
+    assert!(v.approval.is_none() && v.phase == Phase::Ok, "{:?} {}", v.phase, rig.state());
+    assert_eq!(v.conflicts, vec!["test.txt".to_string()], "{}", rig.state());
+    for side in [rig.pc("Docs"), rig.cloud("Docs")] {
+        assert_eq!(names(&side), vec!["test.conflict1.txt".to_string(), "test.txt".to_string()], "{}", rig.state());
+        assert_eq!((read(&side.join("test.txt")), read(&side.join("test.conflict1.txt"))), ("cccc".to_string(), "dddd".to_string()), "{}", rig.state());
+    }
+
+    // Again on the same file, this time at different sizes, which the
+    // engine settles itself. The first copy is not written over.
+    tick().await;
+    write(&rig.cloud("Docs/test.txt"), "the cloud once more");
+    write(&rig.pc("Docs/test.txt"), "the PC");
+    rig.sync(&id).await;
+    let v = rig.app.engine.pair_views().remove(0);
+    assert!(v.approval.is_none() && v.phase == Phase::Ok, "{:?} {}", v.phase, rig.state());
+    for side in [rig.pc("Docs"), rig.cloud("Docs")] {
+        assert_eq!(read(&side.join("test.txt")), "the PC", "{}", rig.state());
+        assert_eq!(read(&side.join("test.conflict1.txt")), "dddd", "{}", rig.state());
+        assert_eq!(read(&side.join("test.conflict2.txt")), "the cloud once more", "{}", rig.state());
+        assert_eq!(names(&side).len(), 3, "{}", rig.state());
+    }
+
+    // And a third time at the same size again.
+    tick().await;
+    write(&rig.cloud("Docs/test.txt"), "CLOUD!");
+    write(&rig.pc("Docs/test.txt"), "the Pc");
+    rig.sync(&id).await;
+    assert!(rig.app.engine.pair_views()[0].approval.is_none(), "{}", rig.state());
+    for side in [rig.pc("Docs"), rig.cloud("Docs")] {
+        assert_eq!(read(&side.join("test.txt")), "the Pc", "{}", rig.state());
+        assert_eq!(read(&side.join("test.conflict3.txt")), "CLOUD!", "{}", rig.state());
+        assert_eq!(names(&side).len(), 4, "{}", rig.state());
+    }
+    // Then quiet.
+    let copies = rig.log().matches(": Copied").count();
+    tick().await;
+    rig.sync(&id).await;
+    assert_eq!(rig.log().matches(": Copied").count(), copies, "{}", rig.state());
+}
+
+/// A sync that was cut short after the cloud's version had been saved next
+/// to the PC's does not save it a second time when it runs again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_conflict_already_put_side_by_side_is_not_copied_again() {
+    let rig = DrimeRig::new().await;
+    fill(&rig.cloud("Docs"));
+    write(&rig.cloud("Docs/plan.txt"), "start");
+    let id = rig.start().await;
+
+    tick().await;
+    write(&rig.cloud("Docs/plan.txt"), "CLOUD");
+    write(&rig.pc("Docs/plan.txt"), "PC!!!");
+    // As the cut-short run left it.
+    write(&rig.pc("Docs/plan.conflict1.txt"), "CLOUD");
+    rig.sync(&id).await;
+
+    for side in [rig.pc("Docs"), rig.cloud("Docs")] {
+        assert_eq!(read(&side.join("plan.txt")), "PC!!!", "{}", rig.state());
+        assert_eq!(read(&side.join("plan.conflict1.txt")), "CLOUD", "{}", rig.state());
+        assert!(!side.join("plan.conflict2.txt").exists(), "{}", rig.state());
+    }
+    assert_eq!(rig.app.engine.pair_views()[0].conflicts, vec!["plan.txt".to_string()], "the conflict is still announced\n{}", rig.state());
 }

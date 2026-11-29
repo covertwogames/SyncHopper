@@ -1162,7 +1162,7 @@
       out.push(
         "<p class=\"small muted\">" +
           (providerOf(S.provider).sizes_only
-            ? "Both versions were kept, on both sides. The one from this PC has \"conflict1\" in its name and the one from " + c + " has \"conflict2\". Keep the one you want, delete the other, and take \"conflict\" out of the name."
+            ? "Both versions were kept, on both sides. The one from this PC kept its name. The one from " + c + " was saved next to it with \"conflict\" in its name. Keep the one you want and delete the other."
             : newest
             ? "Your setting is Newest wins, so the newer version replaced the older one."
             : "The newer version kept its name. The older one was saved next to it with \"conflict\" in its name, on both sides. Keep the one you want and delete the other.") +
@@ -2123,6 +2123,9 @@
         (p.sizes_only ? sizesOnlyNote(c) : "") +
         (p.asks_drive
           ? '<p class="tiny muted">SyncHopper works in your ' + c + "'s Private folder. " + c + " keeps the old version each time a file is replaced, and old versions count against your storage. You can clear them out on " + c + "'s website.</p>"
+          : "") +
+        (p.id === "dropbox"
+          ? '<p class="tiny muted" id="wz-dropbox-note">' + c + " Paper documents are not synced. A few file names that " + c + " does not store, such as thumbs.db and desktop.ini, are left out.</p>"
           : "");
       const typed = (key) => (e) => {
         wiz[key] = e.target.value;

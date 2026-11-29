@@ -1,6 +1,6 @@
 //! Small shared helpers.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -232,6 +232,70 @@ pub fn go_unquote(text: &str) -> String {
     out
 }
 
+/// The folders a cloud service's own app syncs on this PC, when that app is
+/// installed. A folder there is already being synced with the service, so
+/// SyncHopper must not sync it with the same service too.
+///
+/// Dropbox's app writes them to a file named info.json, which is the way
+/// Dropbox tells other programs where its folder is. `env` and `read` are
+/// passed in so this can be tested anywhere.
+pub fn official_folders(provider: &str, env: &dyn Fn(&str) -> Option<String>, read: &dyn Fn(&Path) -> Option<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    if provider != "dropbox" {
+        return out;
+    }
+    let mut places: Vec<PathBuf> = Vec::new();
+    for name in ["APPDATA", "LOCALAPPDATA"] {
+        if let Some(dir) = env(name).filter(|d| !d.trim().is_empty()) {
+            places.push(Path::new(&dir).join("Dropbox").join("info.json"));
+        }
+    }
+    if let Some(home) = env("HOME").filter(|d| !d.trim().is_empty()) {
+        places.push(Path::new(&home).join(".dropbox").join("info.json"));
+    }
+    for place in places {
+        let Some(text) = read(&place) else { continue };
+        let Ok(info) = serde_json::from_str::<serde_json::Value>(&text) else { continue };
+        // One entry for a personal account and one for a work account.
+        for account in info.as_object().map(|o| o.values().collect::<Vec<_>>()).unwrap_or_default() {
+            if let Some(path) = account.get("path").and_then(|p| p.as_str()).map(str::trim).filter(|p| !p.is_empty()) {
+                if !out.iter().any(|o| o == path) {
+                    out.push(path.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Why a PC folder must not be synced with a service whose own app already
+/// syncs it, or None when it is clear of that app's folders.
+pub fn official_folder_reason(cloud: &str, path: &str, folders: &[String], windows: bool) -> Option<String> {
+    let sep = if windows { '\\' } else { '/' };
+    let norm = |p: &str| {
+        let mut p = if windows { p.replace('/', "\\").to_lowercase() } else { p.to_string() };
+        while p.len() > 1 && p.ends_with(sep) {
+            p.pop();
+        }
+        p
+    };
+    let path = norm(path);
+    let inside = |inner: &str, outer: &str| inner.starts_with(outer) && inner[outer.len()..].starts_with(sep);
+    const WHY: &str = "Syncing it with SyncHopper too would have the two apps working against each other.";
+    for folder in folders.iter().map(|f| norm(f)).filter(|f| f.len() > 1) {
+        if path == folder {
+            return Some(format!("This folder is the {cloud} app's own folder, which the {cloud} app already syncs with {cloud}. {WHY} Choose a folder outside it."));
+        }
+        if inside(&path, &folder) {
+            return Some(format!("This folder is inside the {cloud} app's own folder, which the {cloud} app already syncs with {cloud}. {WHY} Choose a folder outside it."));
+        }
+        if inside(&folder, &path) {
+            return Some(format!("The {cloud} app's own folder is inside this folder, and the {cloud} app already syncs it with {cloud}. {WHY} Choose a folder that does not hold it."));
+        }
+    }
+    None
+}
+
 /// Why a folder must not be synced, or None when it is fine. Covers Windows'
 /// own folders, program folders and the folders that hold program settings.
 /// `windows` and `env` are passed in so the rules can be tested anywhere.
@@ -304,6 +368,53 @@ pub fn system_folder_reason(path: &str, windows: bool, env: &dyn Fn(&str) -> Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_dropbox_apps_own_folder_is_found_and_kept_clear_of() {
+        // What Dropbox's app writes, for a personal and a work account.
+        let info = r#"{"personal": {"path": "C:\\Users\\Robert\\Dropbox", "host": 123, "is_team": false, "subscription_type": "Basic"},
+                       "business": {"path": "D:\\Work\\Dropbox (Acme)", "host": 456, "is_team": true}}"#;
+        let env = |name: &str| match name {
+            "APPDATA" => Some(r"C:\Users\Robert\AppData\Roaming".to_string()),
+            "LOCALAPPDATA" => Some(r"C:\Users\Robert\AppData\Local".to_string()),
+            _ => None,
+        };
+        let seen = std::cell::RefCell::new(Vec::new());
+        let read = |p: &Path| {
+            seen.borrow_mut().push(p.to_string_lossy().replace('/', "\\"));
+            p.to_string_lossy().contains("Local").then(|| info.to_string())
+        };
+        let mut found = official_folders("dropbox", &env, &read);
+        found.sort();
+        assert_eq!(found, vec![r"C:\Users\Robert\Dropbox".to_string(), r"D:\Work\Dropbox (Acme)".to_string()]);
+        assert_eq!(seen.borrow().len(), 2, "both places Dropbox may keep the file are looked in");
+        assert!(seen.borrow().iter().all(|p| p.ends_with(r"Dropbox\info.json")), "{:?}", seen.borrow());
+        // No Dropbox app, a damaged file, another service: nothing found.
+        assert!(official_folders("dropbox", &env, &|_| None).is_empty());
+        assert!(official_folders("dropbox", &env, &|_| Some("not json".into())).is_empty());
+        assert!(official_folders("dropbox", &|_| None, &read).is_empty());
+        assert!(official_folders("koofr", &env, &read).is_empty());
+        // On a Mac or Linux PC the file is in the home folder.
+        let home = |name: &str| (name == "HOME").then(|| "/home/robert".to_string());
+        assert_eq!(official_folders("dropbox", &home, &|p| (p == Path::new("/home/robert/.dropbox/info.json")).then(|| r#"{"personal": {"path": "/home/robert/Dropbox"}}"#.to_string())), vec!["/home/robert/Dropbox".to_string()]);
+
+        let why = |p: &str| official_folder_reason("Dropbox", p, &found, true);
+        assert_eq!(
+            why(r"C:\Users\Robert\Dropbox\Photos").unwrap(),
+            "This folder is inside the Dropbox app's own folder, which the Dropbox app already syncs with Dropbox. Syncing it with SyncHopper too would have the two apps working against each other. Choose a folder outside it."
+        );
+        assert!(why(r"c:/users/robert/dropbox/").unwrap().starts_with("This folder is the Dropbox app's own folder"));
+        assert!(why(r"D:\Work\Dropbox (Acme)\Clients\2027").unwrap().starts_with("This folder is inside"));
+        assert!(why(r"C:\Users\Robert").unwrap().starts_with("The Dropbox app's own folder is inside this folder"));
+        assert!(why(r"D:\Work").unwrap().ends_with("Choose a folder that does not hold it."));
+        // Near misses are fine.
+        for clear in [r"C:\Users\Robert\Dropbox Old", r"C:\Users\Robert\SyncHopper\Dropbox", r"C:\Users\Robert\Documents", r"D:\Work\Dropbox", r"E:\Dropbox"] {
+            assert_eq!(why(clear), None, "{clear}");
+        }
+        assert_eq!(official_folder_reason("Dropbox", r"C:\Users\Robert\Dropbox", &[], true), None);
+        assert!(official_folder_reason("Dropbox", "/home/robert/Dropbox/a", &["/home/robert/Dropbox".to_string()], false).is_some());
+        assert_eq!(official_folder_reason("Dropbox", "/home/robert/dropbox/a", &["/home/robert/Dropbox".to_string()], false), None, "capitals matter where the PC says they do");
+    }
 
     #[test]
     fn globs() {
