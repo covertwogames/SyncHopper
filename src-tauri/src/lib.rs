@@ -14,6 +14,7 @@ pub mod newfolders;
 pub mod platform;
 pub mod providers;
 pub mod rclone;
+pub mod sizesonly;
 pub mod uploads;
 pub mod util;
 
@@ -639,6 +640,7 @@ fn open_target(hub: Ctx<'_>, handle: AppHandle, kind: String, account: Option<St
     let settings = || -> Result<config::Settings, String> { Ok(hub.app(account.as_deref().unwrap_or_default())?.core.settings()) };
     let result = match kind.as_str() {
         "koofr_password_page" => opener.open_url(providers::KOOFR_PASSWORD_URL, None::<&str>),
+        "drime_token_page" => opener.open_url(providers::DRIME_URL, None::<&str>),
         "winfsp_page" => opener.open_url(app::WINFSP_URL, None::<&str>),
         "rclone_site" => opener.open_url(app::RCLONE_URL, None::<&str>),
         // The sign-in page the engine is waiting on. It is always on this PC.

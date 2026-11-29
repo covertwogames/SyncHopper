@@ -237,7 +237,7 @@ async fn two_accounts_sync_side_by_side_and_keep_to_their_own_folders() {
     assert_eq!(list[1]["cloud"], "pCloud");
     assert_eq!(list[1]["pairs"].as_array().unwrap().len(), 2);
     assert_eq!(list[2]["setup_complete"], false);
-    assert_eq!(snap["providers"].as_array().unwrap().len(), 4);
+    assert_eq!(snap["providers"].as_array().unwrap().len(), 5);
     assert_eq!(rig.hub.status_line(), "SyncHopper: up to date");
     let report = rig.hub.diagnostics();
     assert!(report.contains("Accounts: 3") && report.contains("Account: pCloud") && !report.contains("tester@example.com"), "{report}");
@@ -488,6 +488,16 @@ async fn a_real_sign_in_that_fails_saves_nothing_for_any_service() {
     assert!(!err.contains("secret-password"), "{err}");
     let err = hub.add_account("koofr", filen("nobody@example.com", "secret-password", "")).await.unwrap_err();
     assert!(!err.contains("secret-password"), "{err}");
+    // Drime signs in with a token and asks for no email. What is typed is
+    // checked before anything is sent, and a token is never shown back.
+    let token = |t: &str| SignIn { password: t.into(), ..Default::default() };
+    assert_eq!(hub.add_account("drime", token("  ")).await.unwrap_err(), "Paste your Drime API token.");
+    let err = hub.add_account("drime", token("123456|abc\ntype = local")).await.unwrap_err();
+    assert!(err.starts_with("That does not look like a Drime API token."), "{err}");
+    let err = hub.add_account("drime", token("  123456|not-a-real-token-0123456789  ")).await.unwrap_err();
+    // Which of these depends on what stands between this PC and Drime.
+    assert!(["Could not reach Drime.", "Drime did not accept that token.", "The connection test failed."].iter().any(|w| err.starts_with(w)), "{err}");
+    assert!(!err.contains("not-a-real-token"), "{err}");
     assert!(hub.shared.accounts().is_empty(), "a failed sign-in leaves no account behind");
     assert!(hub.apps().is_empty());
     let data = dir.path().join("data");
@@ -1046,7 +1056,7 @@ async fn a_kdrive_account_needs_its_number_and_keeps_it_for_reconnecting() {
     let (other, _) = rig.hub.add_account("pcloud", SignIn::default()).await.unwrap();
     assert_eq!(rig.hub.shared.account(&other).unwrap().kdrive, "");
     let listed: Vec<String> = rig.hub.snapshot()["providers"].as_array().unwrap().iter().map(|p| p["id"].as_str().unwrap().to_string()).collect();
-    assert_eq!(listed, vec!["koofr", "pcloud", "filen", "kdrive"]);
+    assert_eq!(listed, vec!["koofr", "pcloud", "filen", "kdrive", "drime"]);
 }
 
 // ----- account colors ---------------------------------------------------------

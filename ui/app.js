@@ -639,6 +639,7 @@
     password: "Email and an app password",
     browser: "Sign in through your browser",
     keys: "Email and password",
+    token: "An access token from its settings",
   };
 
   // An account's icon: the SyncHopper mark on the account's color.
@@ -1156,11 +1157,13 @@
     }
     if ((kind === "error" || kind === "skipped" || kind === "conflicts") && p.conflicts.length) {
       const newest = S.settings.conflict_policy === "newest";
-      out.push("<p>" + (p.conflicts.length === 1 ? "This file was" : "These files were") + " changed on this PC and in " + c + " before they could sync:</p>");
+      out.push("<p>" + (p.conflicts.length === 1 ? "This file was" : "These files were") + " changed on this PC and in " + c + (p.conflicts.length === 1 ? " before it could sync:</p>" : " before they could sync:</p>"));
       out.push('<ul class="plain">' + p.conflicts.map((c) => "<li>" + esc(c) + "</li>").join("") + "</ul>");
       out.push(
         "<p class=\"small muted\">" +
-          (newest
+          (providerOf(S.provider).sizes_only
+            ? "Both versions were kept, on both sides. The one from this PC has \"conflict1\" in its name and the one from " + c + " has \"conflict2\". Keep the one you want, delete the other, and take \"conflict\" out of the name."
+            : newest
             ? "Your setting is Newest wins, so the newer version replaced the older one."
             : "The newer version kept its name. The older one was saved next to it with \"conflict\" in its name, on both sides. Keep the one you want and delete the other.") +
           "</p>"
@@ -1598,6 +1601,10 @@
         : "Adds Send to and Sync folder to to File Explorer's right-click menu. SyncHopper then asks which account."
     );
     $("#ge-limit-note").hidden = ready.length < 2;
+    // Accounts with a service that cannot say which version is newer.
+    const twice = Array.from(new Set(ready.filter((a) => providerOf(a.provider).sizes_only).map((a) => providerOf(a.provider).name)));
+    $("#ge-conflict-note").hidden = !twice.length;
+    setText($("#ge-conflict-note"), twice.length ? twice.join(" and ") + " accounts always keep both copies. " + twice.join(" and ") + " cannot tell SyncHopper which one is newer." : "");
     [["up", s.upload_limit_mbps], ["down", s.download_limit_mbps]].forEach((pair) => {
       const mode = $("#ad-" + pair[0] + "-mode");
       const input = $("#ad-" + pair[0]);
@@ -1737,6 +1744,19 @@
     );
   }
 
+  // What is different about a service that only tells apps a file's size and
+  // when it was uploaded (Drime). Shown where the account is set up.
+  function sizesOnlyNote(c) {
+    return (
+      '<div class="panel note" id="wz-sizes-only"><h2>What is different about ' + c + "</h2>" +
+      "<p>" + c + " does not tell other apps when a file was last changed, only its size and when it was uploaded. SyncHopper keeps its own record to make up for that, so your changes sync in both directions as usual. Two things work differently:</p>" +
+      "<ul>" +
+      "<li><strong>A file changed in both places is always kept twice.</strong> If a file changes on this PC and in " + c + " before it can sync, SyncHopper keeps both versions. The Newest wins setting does not apply to " + c + ".</li>" +
+      "<li><strong>The first sync trusts matching names and sizes.</strong> If a folder already has files on this PC and in " + c + " when you first sync it, two files with the same name and size are treated as the same file. SyncHopper cannot tell them apart.</li>" +
+      "</ul></div>"
+    );
+  }
+
   // The words in an error that mean Filen wants a two-factor code.
   const CODE_WORDS = "two-factor code";
 
@@ -1751,6 +1771,12 @@
         '<div class="field" id="wz-code-field"' + (v.needsCode ? "" : " hidden") + '><label for="wz-code">Two-factor code</label>' +
         '<input id="wz-code" type="text" class="narrow code" inputmode="numeric" autocomplete="one-time-code" spellcheck="false" value="' + esc(v.code || "") + '">' +
         '<p class="small muted">The code from your authenticator app.</p></div>'
+      );
+    }
+    if (p.sign_in === "token") {
+      return (
+        '<div class="field"><label for="wz-pass">' + c + ' API token</label><input id="wz-pass" type="password" class="narrow" autocomplete="off" spellcheck="false" value="' + esc(v.password) + '">' +
+        '<p class="small muted">No token yet? <button type="button" class="link" data-open="drime_token_page">Open ' + c + "</button>, go to Settings, then Developer, create a token, and paste it here.</p></div>"
       );
     }
     if (p.sign_in === "browser") {
@@ -2077,7 +2103,9 @@
           ? c + " gives other apps their own password, so your normal password is never used here."
           : p.sign_in === "keys"
             ? keysWhy(c)
-            : "";
+            : p.sign_in === "token"
+              ? c + " gives other apps a token to sign in with, so your password is never used here."
+              : "";
       page.innerHTML =
         "<header><h1>Connect your " + c + " account</h1>" + (lead ? '<p class="muted">' + lead + "</p>" : "") + "</header>" +
         (S.test_mode ? banner("info", "Test mode: this build uses a folder on this PC in place of " + c + ". Any sign-in works.") : "") +
@@ -2089,8 +2117,10 @@
           ? keysKept(c, false)
           : (browser ? "What " + c + " gives SyncHopper to sign in with" : "The sign-in") +
             " is saved on this PC only, " + (RAW.lock_signins ? "locked so that only your Windows account can read it." : "scrambled the way rclone stores it.") +
-            (p.sign_in === "password" ? " You can cancel the app password any time on the same " + c + " page." : "")) +
+            (p.sign_in === "password" ? " You can cancel the app password any time on the same " + c + " page." : "") +
+            (p.sign_in === "token" ? " You can delete the token any time in " + c + "'s settings." : "")) +
         "</p>" +
+        (p.sizes_only ? sizesOnlyNote(c) : "") +
         (p.asks_drive
           ? '<p class="tiny muted">SyncHopper works in your ' + c + "'s Private folder. " + c + " keeps the old version each time a file is replaced, and old versions count against your storage. You can clear them out on " + c + "'s website.</p>"
           : "");

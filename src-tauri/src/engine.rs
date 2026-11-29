@@ -13,6 +13,7 @@ use crate::config::{same_state, FileState, Pair, Settings, Skipped};
 use crate::core::{Core, Notice};
 use crate::platform;
 use crate::providers::Provider;
+use crate::sizesonly::{self, Listing, Step};
 use crate::rclone::{
     error_words, friendly_error, friendly_known, is_auth_error, is_blocked_message, is_locked_signins, is_network_error, reports_status,
     throttle_hint, LogLine, Rclone, RunResult, Stats,
@@ -701,6 +702,27 @@ fn read_listing(work: &Path, suffix: &str) -> HashMap<String, FileState> {
         }
     }
     map
+}
+
+/// What was found and done before a sync with a service that only gives
+/// sizes and upload times.
+#[derive(Default)]
+struct Prepared {
+    /// The cloud side as it was. None when it could not be looked at.
+    listing: Option<Listing>,
+    /// Files now kept twice, to tell the user about.
+    conflicts: Vec<String>,
+    /// Files that were fetched and dealt with.
+    settled: HashSet<String>,
+    /// Files sent to the cloud before the engine ran.
+    sent: HashSet<String>,
+}
+
+/// The file in rclone's "New or changed in both paths" line.
+fn both_changed_name(msg: &str) -> Option<String> {
+    let (_, rest) = msg.split_once("New or changed in both paths")?;
+    let name = rest.trim().strip_prefix("- ").unwrap_or(rest.trim()).trim();
+    (!name.is_empty()).then(|| name.to_string())
 }
 
 fn local_state(path: &Path) -> Result<Option<FileState>, String> {
@@ -1626,7 +1648,9 @@ impl Engine {
             "--conflict-resolve".into(),
             "newer".into(),
             "--conflict-loser".into(),
-            if s.conflict_policy == "newest" { "delete".into() } else { "num".into() },
+            // A service that cannot say which version is newer never has a
+            // loser to delete: both versions are kept.
+            if s.conflict_policy == "newest" && !self.core.provider.sizes_only { "delete".into() } else { "num".into() },
             "--suffix-keep-extension".into(),
             "--max-delete".into(),
             s.max_delete_percent.to_string(),
@@ -1658,6 +1682,13 @@ impl Engine {
             a.push("--resync".into());
             a.push("--resync-mode".into());
             a.push("newer".into());
+        } else if self.core.provider.sizes_only {
+            // The engine notices a changed file on this PC by its time, but
+            // then holds it against the cloud's copy by size alone, calls
+            // the two the same and sends nothing. This has it send every
+            // file it noticed. Never on a rebuild, where it would send the
+            // whole folder again.
+            a.push("--ignore-times".into());
         }
         if force {
             a.push("--force".into());
@@ -2220,6 +2251,7 @@ impl Engine {
                 self.core.log(&format!("[{}] Retry: sending {} to {}", pair.local, k.path, self.core.cloud()));
                 let mut args = vec!["copyto".to_string(), local_text, remote];
                 args.extend(flags);
+                args.extend(self.always_send());
                 Self::run_quiet(rc, args, cancel).await
             }
             (true, false) => {
@@ -2235,6 +2267,7 @@ impl Engine {
                 self.core.log(&format!("[{}] Retry: getting {} from {}", pair.local, k.path, self.core.cloud()));
                 let mut args = vec!["copyto".to_string(), remote, local_text];
                 args.extend(flags);
+                args.extend(self.always_send());
                 Self::run_quiet(rc, args, cancel).await
             }
             (false, true) => {
@@ -2321,6 +2354,209 @@ impl Engine {
             }
         });
         (put_back, outage)
+    }
+
+    /// For a service that compares by size alone: has a single-file copy
+    /// send the file even when the other side has one of the same size.
+    fn always_send(&self) -> Vec<String> {
+        if self.core.provider.sizes_only {
+            vec!["--ignore-times".to_string()]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// The cloud side of a synced folder as it is right now: every file's
+    /// size, upload time and id. Leaves out what the ignore list leaves out.
+    async fn cloud_listing(&self, rc: &Rclone, s: &Settings, pair: &Pair, filters: &Path, cancel: &Cancel) -> Result<Listing, String> {
+        let target = self.core.remote(&pair.remote);
+        let filters = filters.to_string_lossy().to_string();
+        let mut args: Vec<&str> = vec!["lsjson", "-R", "--files-only", "--no-mimetype", "--filter-from", &filters, &target];
+        if !s.use_http2 {
+            args.push("--disable-http2");
+        }
+        let stopped = async {
+            while !cancel.is_cancelled() {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        };
+        let out = tokio::select! {
+            out = rc.capture(&args, Duration::from_secs(3600)) => out,
+            _ = stopped => return Err("cancelled".into()),
+        };
+        match out {
+            Ok(text) => sizesonly::parse_listing(&text),
+            // Nothing there yet is an empty folder, not a failure.
+            Err(e) if e.to_lowercase().contains("directory not found") => Ok(Listing::new()),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Before a sync with a service that only gives sizes and upload times:
+    /// looks at the cloud side, holds it against SyncHopper's own record,
+    /// and deals with the changes the sync engine would miss or get wrong.
+    /// See `sizesonly` for the decisions.
+    ///
+    /// An error here stops the run before the engine starts, because going
+    /// on would let one side's version replace the other's unseen.
+    #[allow(clippy::too_many_arguments)]
+    async fn prepare_sizes_only(&self, rc: &Rclone, s: &Settings, pair: &Pair, pdir: &Path, work: &Path, filters: &Path, rebuild: bool, cancel: &Cancel) -> Result<Prepared, String> {
+        let cloud = self.core.cloud();
+        let listing = match self.cloud_listing(rc, s, pair, filters, cancel).await {
+            Ok(l) => l,
+            Err(e) if e == "cancelled" || rebuild => return Err(e),
+            Err(e) => {
+                // The engine is about to ask the same service and will
+                // report the trouble properly. Nothing is lost by waiting:
+                // the record stays as it is.
+                self.core.log(&format!("[{}] Could not look at {cloud} before syncing. Same-size changes made there are looked for next time. ({e})", pair.local));
+                return Ok(Prepared::default());
+            }
+        };
+        let record = sizesonly::load(pdir);
+        let steps = sizesonly::plan(record.as_ref(), &listing, |p| local_state(&Self::local_file(pair, p)).ok().flatten(), rebuild);
+        let mut out = Prepared { listing: None, ..Default::default() };
+        let fetched = work.join("fetched.tmp");
+        for step in steps {
+            if cancel.is_cancelled() {
+                return Err("cancelled".into());
+            }
+            let (path, must) = match &step {
+                Step::Fetch { path, pc_changed } => (path.clone(), *pc_changed || rebuild),
+                Step::Apart { path } | Step::SendUp { path } => (path.clone(), true),
+            };
+            let _ = std::fs::remove_file(&fetched);
+            let result = match &step {
+                Step::Fetch { pc_changed, .. } => self.fetch_and_settle(rc, s, pair, &path, *pc_changed, rebuild, &fetched, &listing, cancel).await,
+                Step::Apart { .. } => self.keep_apart(rc, s, pair, &path, &listing, cancel).await.map(|_| true),
+                Step::SendUp { .. } => {
+                    self.core.log(&format!("[{}] {path} changed on this PC and kept its size. Sending it to {cloud} before the sync record is rebuilt.", pair.local));
+                    let mut args = vec!["copyto".to_string(), Self::local_file(pair, &path).to_string_lossy().to_string(), self.remote_file(pair, &path), "--ignore-times".to_string()];
+                    args.extend(Self::engine_flags(s));
+                    Self::run_quiet(rc, args, cancel).await.map(|_| {
+                        out.sent.insert(path.clone());
+                        false
+                    })
+                }
+            };
+            let _ = std::fs::remove_file(&fetched);
+            match result {
+                Ok(both_kept) => {
+                    if matches!(step, Step::Fetch { .. }) {
+                        out.settled.insert(path.clone());
+                    }
+                    if both_kept {
+                        out.conflicts.push(path);
+                    }
+                }
+                Err(e) if e == "cancelled" => return Err(e),
+                Err(e) if must => {
+                    self.core.log(&format!("[{}] Could not settle {path} with {cloud} before syncing, so nothing was synced: {e}", pair.local));
+                    return Err(e);
+                }
+                // Not settled, so the record keeps its old entry for it.
+                Err(e) => self.core.log(&format!("[{}] {path} was replaced in {cloud} but could not be fetched. It is tried again next time. ({e})", pair.local)),
+            }
+        }
+        out.listing = Some(listing);
+        Ok(out)
+    }
+
+    /// Gets the cloud's version of a file the service replaced without the
+    /// size changing, and compares it with the PC's, byte for byte. Returns
+    /// true when both versions were kept.
+    #[allow(clippy::too_many_arguments)]
+    async fn fetch_and_settle(&self, rc: &Rclone, s: &Settings, pair: &Pair, path: &str, pc_changed: bool, rebuild: bool, fetched: &Path, listing: &Listing, cancel: &Cancel) -> Result<bool, String> {
+        let cloud = self.core.cloud();
+        let local = Self::local_file(pair, path);
+        let mut args = vec!["copyto".to_string(), self.remote_file(pair, path), fetched.to_string_lossy().to_string(), "--ignore-times".to_string()];
+        args.extend(Self::engine_flags(s));
+        Self::run_quiet(rc, args, cancel).await?;
+        if !fetched.is_file() {
+            return Err(format!("{cloud} did not hand over {path}."));
+        }
+        let here = local_state(&local)?;
+        if here.is_none() {
+            // A run that was cut short may already have put the two versions
+            // side by side. Then there is nothing left to do.
+            let theirs = Self::local_file(pair, &sizesonly::with_conflict(path, 2));
+            if theirs.is_file() && sizesonly::same_contents(fetched, &theirs).unwrap_or(false) {
+                return Ok(true);
+            }
+            self.core.log(&format!("[{}] {path} was replaced in {cloud} and is gone from this PC. Bringing the new version down.", pair.local));
+            sizesonly::put_in_place(fetched, &local).map_err(|e| e.to_string())?;
+            return Ok(false);
+        }
+        if sizesonly::same_contents(fetched, &local).map_err(|e| e.to_string())? {
+            // Uploaded again, but the same file.
+            return Ok(false);
+        }
+        if !pc_changed {
+            self.core.log(&format!("[{}] {path} was changed in {cloud} without its size changing. Bringing the new version down.", pair.local));
+            sizesonly::put_in_place(fetched, &local).map_err(|e| e.to_string())?;
+            return Ok(false);
+        }
+        if rebuild {
+            self.keep_apart(rc, s, pair, path, listing, cancel).await?;
+            return Ok(true);
+        }
+        // Changed in both places. The PC's version and the cloud's each get
+        // a name of their own here; the sync that follows takes the plain
+        // name out of the cloud and sends both up.
+        let (mine, theirs) = sizesonly::conflict_names(path, |p| listing.contains_key(p) || Self::local_file(pair, p).exists());
+        self.core.log(&format!("[{}] {path} was changed on this PC and in {cloud}. Keeping both: {mine} (this PC) and {theirs} ({cloud}).", pair.local));
+        std::fs::rename(&local, Self::local_file(pair, &mine)).map_err(|e| e.to_string())?;
+        sizesonly::put_in_place(fetched, &Self::local_file(pair, &theirs)).map_err(|e| e.to_string())?;
+        Ok(true)
+    }
+
+    /// Before a rebuild: gives the PC's and the cloud's version of a file a
+    /// name of their own each, so the rebuild copies both across and neither
+    /// replaces the other.
+    async fn keep_apart(&self, rc: &Rclone, s: &Settings, pair: &Pair, path: &str, listing: &Listing, cancel: &Cancel) -> Result<(), String> {
+        let cloud = self.core.cloud();
+        let (mine, theirs) = sizesonly::conflict_names(path, |p| listing.contains_key(p) || Self::local_file(pair, p).exists());
+        self.core.log(&format!("[{}] {path} is different on this PC and in {cloud}. Keeping both: {mine} (this PC) and {theirs} ({cloud}).", pair.local));
+        // The PC's copy first: once it has its own name, nothing can be
+        // written over.
+        std::fs::rename(Self::local_file(pair, path), Self::local_file(pair, &mine)).map_err(|e| e.to_string())?;
+        let mut args = vec!["moveto".to_string(), self.remote_file(pair, path), self.remote_file(pair, &theirs)];
+        args.extend(Self::engine_flags(s));
+        match Self::run_quiet(rc, args, cancel).await {
+            Err(e) if e == "cancelled" => Err(e),
+            Err(e) => {
+                // Both are still kept: the cloud's just keeps its plain name.
+                self.core.log(&format!("[{}] Could not rename {path} in {cloud}, so it keeps its name there. ({e})", pair.local));
+                Ok(())
+            }
+            Ok(()) => Ok(()),
+        }
+    }
+
+    /// After a sync that went through: writes down what the cloud side
+    /// looks like now, for the next sync to compare with.
+    #[allow(clippy::too_many_arguments)]
+    async fn keep_cloud_record(&self, rc: &Rclone, s: &Settings, pair: &Pair, pdir: &Path, filters: &Path, prep: &Prepared, touched: &HashSet<String>, relist: bool, started_ns: i64, cancel: &Cancel) {
+        let after = match (&prep.listing, relist) {
+            (Some(before), false) => before.clone(),
+            _ => match self.cloud_listing(rc, s, pair, filters, cancel).await {
+                Ok(l) => l,
+                Err(e) => {
+                    // The old record stands. What this run sent is then
+                    // fetched and compared once next time, and found equal.
+                    self.core.log(&format!("[{}] Could not note what {} looks like after the sync: {e}", pair.local, self.core.cloud()));
+                    return;
+                }
+            },
+        };
+        let old = sizesonly::load(pdir);
+        // A file changed on this PC since this run began has not been
+        // synced yet, so it is not written down as known.
+        let look = |p: &str| local_state(&Self::local_file(pair, p)).ok().flatten().filter(|f| f.mtime_ns < started_ns);
+        let next = sizesonly::next_record(old.as_ref(), &after, touched, &prep.settled, look);
+        if let Err(e) = sizesonly::save(pdir, &next) {
+            self.core.log(&format!("[{}] Could not save the record of the cloud side: {e}", pair.local));
+        }
     }
 
     /// Runs one folder sync from start to finish, including the automatic
@@ -2410,6 +2646,14 @@ impl Engine {
         let mut soft_filters = (!put_back.is_empty() || names_changed) && listing_ready(&work);
         let mut conflicts: Vec<String> = Vec::new();
         let mut moved: u64 = 0;
+        // For a service that only gives sizes and upload times: what was
+        // found and done before the engine ran, the files the engine moved,
+        // and when this run began.
+        let sizes_only = self.core.provider.sizes_only;
+        let mut prep = Prepared::default();
+        let mut prepared_for: Option<bool> = None;
+        let mut touched: HashSet<String> = HashSet::new();
+        let started_ns = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as i64).unwrap_or(0);
 
         for pass in 0..5 {
             let Some(pair) = self.core.pair(&job.pair_id) else {
@@ -2446,6 +2690,31 @@ impl Engine {
                 return self.finish(&pair.id, interval, |rt| rt.phase = Phase::Idle);
             }
 
+            // Once per run, and once more if the run turns into a rebuild,
+            // which needs more care.
+            if sizes_only && (prepared_for.is_none() || (resync && prepared_for == Some(false))) {
+                match self.prepare_sizes_only(&rc, &s, &pair, &pdir, &work, &filters, resync, &cancel).await {
+                    Ok(found) => {
+                        for c in &found.conflicts {
+                            if !conflicts.contains(c) {
+                                conflicts.push(c.clone());
+                            }
+                        }
+                        touched.extend(found.sent.iter().cloned());
+                        prep = found;
+                    }
+                    Err(e) if e == "cancelled" => return self.finish(&pair.id, interval, |rt| rt.phase = Phase::Idle),
+                    Err(e) => {
+                        let kind = issue_kind(&e);
+                        if outage_kind(kind) {
+                            return self.wait_outage(&pair, interval, kind, e.clone(), vec![e], job.manual);
+                        }
+                        return self.fail_raw(&pair, interval, e.clone(), vec![e]);
+                    }
+                }
+                prepared_for = Some(resync);
+            }
+
             let args = self.bisync_args(&pair, &s, &work, &filters, resync, force);
             self.core.log(&format!(
                 "[{}] Sync starting{}{}",
@@ -2463,6 +2732,8 @@ impl Engine {
             let id = pair.id.clone();
             let label = pair.local.clone();
             let mut found: Vec<String> = Vec::new();
+            // The file rclone last said was changed in both places.
+            let mut in_both: Option<String> = None;
             // Files rclone counted as modified on each side: PC, Koofr.
             let mut modified: [Option<u64>; 2] = [None, None];
             let res: RunResult = rc
@@ -2478,6 +2749,22 @@ impl Engine {
                     // on the two sides, so this marks a true conflict.
                     if line.msg.starts_with("The winner is") && !line.object.is_empty() && !found.contains(&line.object) {
                         found.push(line.object.clone());
+                    }
+                    if sizes_only {
+                        // With no times to go by rclone names no winner. It
+                        // says which file, then that it is renaming both.
+                        if let Some(name) = both_changed_name(&line.msg) {
+                            in_both = Some(name);
+                        } else if line.msg.contains("Renaming Path1 copy") {
+                            if let Some(name) = in_both.take() {
+                                if !found.contains(&name) {
+                                    found.push(name);
+                                }
+                            }
+                        }
+                        if !line.object.is_empty() && ["Copied", "Moved", "Renamed", "Updated"].iter().any(|w| line.msg.starts_with(w)) {
+                            touched.insert(line.object.clone());
+                        }
                     }
                     if !line.msg.starts_with("Bisyncing with Comparison Settings") {
                         let object = if line.object.is_empty() { String::new() } else { format!("{}: ", line.object) };
@@ -2499,6 +2786,10 @@ impl Engine {
 
             match classify(&res) {
                 Verdict::Ok => {
+                    if sizes_only {
+                        let relist = resync || moved > 0 || prep.listing.is_none();
+                        self.keep_cloud_record(&rc, &s, &pair, &pdir, &filters, &prep, &touched, relist, started_ns, &cancel).await;
+                    }
                     self.core.update_pair(&pair.id, |p| {
                         p.needs_resync = false;
                         p.last_sync = now_secs();
@@ -2538,7 +2829,9 @@ impl Engine {
                     self.core.log(&format!("[{}] Sync finished. {}", pair.local, summary));
                     let name = file_name(&pair.local);
                     self.notify_flagged(&pair.id, &name);
-                    if conflict_count > 0 && s.conflict_policy != "newest" {
+                    if conflict_count > 0 && sizes_only {
+                        self.core.notify(Notice::Problem, &format!("{name}: files changed in both places"), "Both versions were kept, with \"conflict\" in their names.");
+                    } else if conflict_count > 0 && s.conflict_policy != "newest" {
                         self.core.notify(
                             Notice::Problem,
                             &format!("{name}: files changed in both places"),
@@ -2871,6 +3164,12 @@ mod tests {
         assert_eq!(parse_change_summary("Path1:  120 changes:    0 new,  120 modified,    0 deleted"), Some(("pc", 120)));
         assert_eq!(parse_change_summary("(Modified:    3 newer,    0 older,    3 larger,    0 smaller)"), None);
         assert_eq!(parse_change_summary("Path1 checking for diffs"), None);
+        // The line that names a file changed on both sides, as rclone words
+        // it for a service with no times to pick a winner by.
+        assert_eq!(both_changed_name("- WARNING           New or changed in both paths                - k5.txt").as_deref(), Some("k5.txt"));
+        assert_eq!(both_changed_name("- WARNING           New or changed in both paths                - Budget/2027 plan - final.xlsx").as_deref(), Some("Budget/2027 plan - final.xlsx"));
+        assert_eq!(both_changed_name("- Path1             Renaming Path1 copy                         - /pc/k5.conflict1.txt"), None);
+        assert_eq!(both_changed_name("New or changed in both paths"), None);
     }
 
     #[test]

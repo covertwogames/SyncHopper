@@ -944,7 +944,7 @@ impl App {
         let (about, lines) = result?;
         self.commons.save_signin(&name, Some(&lines)).await?;
         *self.about.lock().unwrap() = Some(about.clone());
-        if p.sign_in != "browser" {
+        if p.sign_in != "browser" && p.sign_in != "token" {
             self.core.update(|s| s.account_email = email);
         }
         self.remember_drive(drive);
@@ -960,6 +960,17 @@ impl App {
             return Err(format!("Paste the address of your {cloud} from your browser. It has the {cloud}'s number in it, after /drive/."));
         }
         if p.sign_in == "browser" {
+            return Ok(());
+        }
+        if p.sign_in == "token" {
+            let token = f.password.trim();
+            if token.is_empty() {
+                return Err(format!("Paste your {cloud} API token."));
+            }
+            // It goes into the saved sign-ins as one line.
+            if token.chars().any(|c| c.is_control() || c.is_whitespace()) {
+                return Err(format!("That does not look like a {cloud} API token. Copy it again from {cloud}'s settings, under Developer."));
+            }
             return Ok(());
         }
         if email.is_empty() || !email.contains('@') || email.chars().any(|c| c.is_control() || c == '[' || c == ']') {
@@ -1030,6 +1041,9 @@ impl App {
                 let lines = self.filen_lines(rc, email, f).await?;
                 probe.write_signins(&format!("[{name}]\n{lines}"))?;
             }
+            "token" => {
+                probe.write_signins(&format!("[{name}]\ntype = {}\naccess_token = {}\n", p.kind, f.password.trim()))?;
+            }
             _ => {
                 let password = rc.obscure(f.password.trim()).await?;
                 probe.write_signins(&format!("[{name}]\ntype = {}\nprovider = koofr\nuser = {email}\npassword = {password}\n", p.kind))?;
@@ -1056,6 +1070,13 @@ impl App {
                     // Filen already took the password and handed over the
                     // keys, so this is the engine failing to use them.
                     format!("Signed in to {cloud}, but the sync engine could not open the account with its keys. Details: {}", raw.chars().take(200).collect::<String>())
+                } else if p.sign_in == "token" && (rclone::is_auth_error(&rclone::error_words(&raw)) || rclone::friendly_known(p, &raw).is_none()) {
+                    // Whatever the service's words for it, a token it will
+                    // not work with is the thing to replace.
+                    format!(
+                        "{cloud} did not accept that token. Create a new one in {cloud}'s settings, under Developer, and paste it here. Details: {}",
+                        raw.chars().take(200).collect::<String>()
+                    )
                 } else if friendly.contains("did not accept") {
                     match p.sign_in {
                         "password" => format!("{cloud} did not accept that email and app password. Make sure it is an app password from {cloud}'s password page, not your normal {cloud} password."),
@@ -1598,6 +1619,8 @@ pub struct Hub {
     /// Development builds can point the first account at a plain folder
     /// instead of a cloud service, so everything can be tried without one.
     /// Later accounts get folders next to it.
+    /// It can also be a stand-in service the engine reaches by itself,
+    /// written the way rclone takes one on the command line.
     test_remote: Option<String>,
     pending: Mutex<Option<Pending>>,
     /// Whether sign-ins saved on this PC are locked to the Windows user.
@@ -1621,7 +1644,11 @@ impl Hub {
                 base.clone()
             } else {
                 let folder = format!("{}-{}", base.trim_end_matches(['/', '\\']), account.remote);
-                let _ = std::fs::create_dir_all(&folder);
+                // A stand-in that is a service of its own (":webdav,...:name")
+                // makes its folders itself.
+                if !folder.starts_with(':') {
+                    let _ = std::fs::create_dir_all(&folder);
+                }
                 folder
             }
         });
