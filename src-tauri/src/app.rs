@@ -28,6 +28,7 @@ use std::time::{Duration, Instant};
 
 pub const WINFSP_URL: &str = "https://winfsp.dev/rel/";
 pub const RCLONE_URL: &str = "https://rclone.org";
+pub const RCLONE_SPONSOR_URL: &str = "https://rclone.org/sponsor/";
 
 /// How often the engine is looked at again on its own when it isn't ready,
 /// or isn't the signed copy yet.
@@ -834,6 +835,10 @@ impl App {
 
     /// Starts syncing, the drive and the Explorer entry. Safe to call again.
     pub async fn start_services(self: &Arc<Self>) {
+        // Nothing is touched before the Terms of Use are agreed to.
+        if !self.core.shared.terms_accepted() {
+            return;
+        }
         if !self.started.swap(true, Ordering::SeqCst) {
             self.engine.start();
             self.folders.start();
@@ -1816,6 +1821,9 @@ pub struct Hub {
     pending: Mutex<Option<Pending>>,
     /// Whether sign-ins saved on this PC are locked to the Windows user.
     lock_signins: bool,
+    /// The folders the account removed last left on this PC, so the window
+    /// can show where they are and open them.
+    left_behind: Mutex<Vec<String>>,
 }
 
 impl Hub {
@@ -1823,7 +1831,7 @@ impl Hub {
         let shared = Shared::open(data, test_remote.is_some(), host);
         let commons = Commons::new(shared.clone(), rclone::DOWNLOAD_BASE.to_string());
         let lock_signins = commons.can_lock();
-        let hub = Arc::new(Hub { shared: shared.clone(), commons, apps: Mutex::new(Vec::new()), test_remote, pending: Mutex::new(None), lock_signins });
+        let hub = Arc::new(Hub { shared: shared.clone(), commons, apps: Mutex::new(Vec::new()), test_remote, pending: Mutex::new(None), lock_signins, left_behind: Mutex::new(Vec::new()) });
         let apps: Vec<Arc<App>> = shared.accounts().iter().map(|a| hub.assemble(a)).collect();
         *hub.apps.lock().unwrap() = apps;
         hub
@@ -1864,6 +1872,31 @@ impl Hub {
     pub async fn start(self: &Arc<Self>) {
         self.shared.note_runtime();
         self.shared.log(&format!("SyncHopper {} starting", env!("CARGO_PKG_VERSION")));
+        if !self.shared.terms_accepted() {
+            // The window shows the terms. Everything else waits for
+            // `accept_terms`.
+            self.shared.log("Waiting for the Terms of Use to be agreed to");
+            return;
+        }
+        self.begin().await;
+    }
+
+    /// The person agreed to the Terms of Use. SyncHopper starts working.
+    pub async fn accept_terms(self: &Arc<Self>) {
+        if self.shared.general().terms_accepted == crate::core::TERMS_VERSION {
+            return;
+        }
+        let waiting = !self.shared.terms_accepted();
+        self.shared.change(|s| s.general.terms_accepted = crate::core::TERMS_VERSION.to_string());
+        self.shared.log("The Terms of Use were agreed to");
+        if waiting {
+            self.begin().await;
+        }
+    }
+
+    /// Everything SyncHopper does once it may: the engine, the saved
+    /// sign-ins and every account's syncing.
+    async fn begin(self: &Arc<Self>) {
         platform::kill_orphans(&self.shared.config_path()).await;
         self.commons.check_engine(EngineCheck::Startup).await;
         // Keeps looking after the engine while SyncHopper runs: tries again
@@ -1910,6 +1943,7 @@ impl Hub {
             "engine_channel": self.commons.has_engine_channel(),
             "general": self.shared.general(),
             "lock_signins": self.lock_signins,
+            "terms": { "accepted": self.shared.terms_accepted(), "version": crate::core::TERMS_VERSION, "text": crate::core::TERMS_TEXT },
             "providers": providers::ALL,
             "colors": colors::ALL,
             "accounts": self.apps().iter().map(|a| a.snapshot()).collect::<Vec<_>>(),
@@ -1955,6 +1989,9 @@ impl Hub {
     /// Signs in to a new account with `provider`. Returns the new account's
     /// id and its space. Nothing is kept when the sign-in fails.
     pub async fn add_account(self: &Arc<Self>, provider: &str, f: SignIn) -> Result<(String, About), String> {
+        if !self.shared.terms_accepted() {
+            return Err("Agree to the SyncHopper Terms of Use first.".into());
+        }
         let p = providers::find(provider).ok_or_else(|| "SyncHopper doesn't work with that service yet.".to_string())?;
         // Only one account is being set up at a time.
         self.drop_unfinished().await;
@@ -2015,9 +2052,31 @@ impl Hub {
 
     /// Disconnects an account and takes it out of SyncHopper. Its files stay
     /// where they are on this PC and in the account.
-    pub async fn remove_account(self: &Arc<Self>, id: &str) -> Result<(), String> {
+    ///
+    /// Returns the folders it leaves on this PC: the account's own folder
+    /// and any synced folder kept somewhere else. They are ordinary folders
+    /// from here on.
+    pub async fn remove_account(self: &Arc<Self>, id: &str) -> Result<Vec<String>, String> {
         let app = self.app(id)?;
         let remote = self.shared.account(id).map(|a| a.remote).unwrap_or_default();
+        let left = {
+            let s = app.core.settings();
+            let sep = std::path::MAIN_SEPARATOR;
+            let base = s.base_folder.trim().to_string();
+            let mut left: Vec<String> = Vec::new();
+            // The account's own folder only counts once something synced
+            // in it, or it would be named for accounts that never synced.
+            let in_base = |local: &str| !base.is_empty() && paths_overlap(&norm_local(&base), &norm_local(local), sep) && norm_local(local).starts_with(&norm_local(&base));
+            if !base.is_empty() && Path::new(&base).is_dir() && s.pairs.iter().any(|p| in_base(&p.local)) {
+                left.push(base.clone());
+            }
+            for p in &s.pairs {
+                if !in_base(&p.local) && Path::new(&p.local).is_dir() && !left.iter().any(|l| norm_local(l) == norm_local(&p.local)) {
+                    left.push(p.local.clone());
+                }
+            }
+            left
+        };
         app.disconnect().await;
         // What the network drive kept of this account's files.
         if !remote.is_empty() && !remote.contains(['/', '\\', '.']) {
@@ -2027,12 +2086,18 @@ impl Hub {
         }
         self.apps.lock().unwrap().retain(|a| a.id() != id);
         self.shared.change(|s| s.accounts.retain(|a| a.id != id));
+        *self.left_behind.lock().unwrap() = left.clone();
         if self.ready().is_empty() {
             // Nothing left to start with Windows for.
             let _ = self.shared.host.set_autostart(false);
         }
         let _ = self.commons.apply_menu().await;
-        Ok(())
+        Ok(left)
+    }
+
+    /// The folders the account removed last left on this PC.
+    pub fn left_behind(&self) -> Vec<String> {
+        self.left_behind.lock().unwrap().clone()
     }
 
     /// Changes the name the window shows for an account.
@@ -2110,6 +2175,11 @@ impl Hub {
     /// Handles command-line arguments, including the ones Explorer's
     /// right-click entry sends. Returns true when there was something to do.
     pub fn handle_args(self: &Arc<Self>, args: &[String]) -> bool {
+        if !self.shared.terms_accepted() {
+            // Nothing is taken on yet. The window, which the caller
+            // brings forward, shows the terms.
+            return false;
+        }
         let mut paths = Vec::new();
         let mut add = None;
         let mut iter = args.iter();

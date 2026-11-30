@@ -302,6 +302,9 @@ pub struct General {
     /// The SyncHopper version a "there is an update" notification was last
     /// shown for, so each version is announced once.
     pub update_notified: String,
+    /// The version of the Terms of Use the person agreed to
+    /// (`core::TERMS_VERSION`), or nothing when they have not yet.
+    pub terms_accepted: String,
 }
 
 impl Default for General {
@@ -323,6 +326,7 @@ impl Default for General {
             engine_checked_at: d.engine_checked_at,
             tray_hint_shown: d.tray_hint_shown,
             update_notified: String::new(),
+            terms_accepted: String::new(),
         }
     }
 }

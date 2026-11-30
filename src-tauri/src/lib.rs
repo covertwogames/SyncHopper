@@ -460,9 +460,39 @@ fn cancel_sign_in(hub: Ctx<'_>) {
     }
 }
 
+/// Removes an account from SyncHopper. Returns the folders it leaves on
+/// this PC.
 #[tauri::command]
-async fn remove_account(hub: Ctx<'_>, account: String) -> Result<(), String> {
+async fn remove_account(hub: Ctx<'_>, account: String) -> Result<Vec<String>, String> {
     hub.inner().remove_account(&account).await
+}
+
+/// The person agreed to the Terms of Use.
+#[tauri::command]
+async fn accept_terms(hub: Ctx<'_>) -> Result<(), String> {
+    hub.inner().accept_terms().await;
+    Ok(())
+}
+
+/// Closes SyncHopper, as Quit in the tray menu does.
+#[tauri::command]
+fn quit_app(hub: Ctx<'_>, handle: AppHandle) {
+    quit_now(hub.inner(), &handle);
+}
+
+/// Stops everything SyncHopper runs and closes it.
+fn quit_now(hub: &Arc<Hub>, handle: &AppHandle) {
+    for app in hub.apps() {
+        app.cancel_sign_in();
+        app.engine.stop_all();
+        app.uploads.cancel_all();
+        app.drive.stop();
+    }
+    let handle = handle.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        handle.exit(0);
+    });
 }
 
 #[tauri::command]
@@ -648,6 +678,15 @@ fn open_target(hub: Ctx<'_>, handle: AppHandle, kind: String, account: Option<St
         "drime_token_page" => opener.open_url(providers::DRIME_URL, None::<&str>),
         "winfsp_page" => opener.open_url(app::WINFSP_URL, None::<&str>),
         "rclone_site" => opener.open_url(app::RCLONE_URL, None::<&str>),
+        "rclone_sponsor" => opener.open_url(app::RCLONE_SPONSOR_URL, None::<&str>),
+        // A folder the account that was just removed left on this PC.
+        "left_folder" => {
+            let folder = value.unwrap_or_default();
+            if !hub.left_behind().contains(&folder) {
+                return Err("That folder can't be opened from here.".into());
+            }
+            opener.open_path(folder, None::<&str>)
+        }
         // The sign-in page the engine is waiting on. It is always on this PC.
         "signin_link" => {
             let link = value.unwrap_or_default();
@@ -729,19 +768,7 @@ fn build_tray(handle: &AppHandle) -> tauri::Result<()> {
                     let paused = hub.paused_all();
                     hub.ready().iter().for_each(|app| app.engine.set_paused_all(!paused));
                 }
-                "quit" => {
-                    for app in hub.apps() {
-                        app.cancel_sign_in();
-                        app.engine.stop_all();
-                        app.uploads.cancel_all();
-                        app.drive.stop();
-                    }
-                    let handle = handle.clone();
-                    tauri::async_runtime::spawn(async move {
-                        tokio::time::sleep(Duration::from_millis(600)).await;
-                        handle.exit(0);
-                    });
-                }
+                "quit" => quit_now(&hub, handle),
                 _ => {}
             }
         })
@@ -846,6 +873,8 @@ pub fn run() {
             }));
             let host = Arc::new(TauriHost { handle: handle.clone(), dirty: dirty.clone() });
             let hub = Hub::new(data_dir(&handle), test_remote(), host);
+            // Nothing is started until the Terms of Use are agreed to.
+            hub.shared.require_terms();
             if let Some(channel) = engine_channel(pubkey.clone()) {
                 hub.commons.use_engine_channel(channel);
             }
@@ -856,7 +885,9 @@ pub fn run() {
             let args: Vec<String> = std::env::args().collect();
             let minimized = args.iter().any(|a| a == "--minimized");
             let setup_done = !hub.ready().is_empty();
-            if !(minimized && setup_done) {
+            // Started with Windows, SyncHopper stays in the tray, unless
+            // there is something to ask first: setup, or the terms.
+            if !(minimized && setup_done && hub.shared.terms_accepted()) {
                 show_main(&handle, None);
             }
 
@@ -905,6 +936,8 @@ pub fn run() {
             reconnect,
             cancel_sign_in,
             remove_account,
+            accept_terms,
+            quit_app,
             rename_account,
             set_account_color,
             default_base_folder,

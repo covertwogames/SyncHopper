@@ -1,0 +1,28 @@
+SyncHopper Terms of Use
+Last updated: November 29, 2026
+
+These terms are an agreement between you and Cover Two Strategies LLC, doing business as Cover Two Games ("we", "us"). By installing or using SyncHopper you agree to them. If you do not agree, do not install or use SyncHopper.
+
+1. What SyncHopper does. SyncHopper copies, changes, moves and deletes files on your computer and in your cloud storage accounts, based on the folders and settings you choose. It relies on software and services we do not make or control, including the rclone sync engine and your storage providers.
+
+2. Your responsibilities. SyncHopper is a sync tool, not a backup. A change or deletion on one side is carried to the other. You are responsible for keeping separate backups of anything you cannot afford to lose, for the folders and settings you choose, for reviewing what SyncHopper asks you to confirm, for your storage accounts, and for following your storage providers' terms.
+
+3. License. We grant you a non-exclusive, non-transferable, revocable license to install and use SyncHopper for your own personal or internal business use. You may not sell, rent, sublicense or redistribute it unless we agree in writing or the law gives you that right. We keep all other rights.
+
+4. Other people's software and services. SyncHopper includes or downloads open-source software, including rclone, which is licensed to you under its own license and not under these terms. Your storage providers are separate companies with their own terms. They may change, limit, suspend or end their services, and may refuse, block or lose files. We are not responsible for what they do. SyncHopper is not affiliated with or endorsed by rclone or any storage provider.
+
+5. Updates and changes. SyncHopper may update itself. We may add, change or remove features, charge for some features in the future, or stop offering SyncHopper, at any time. We have no obligation to provide support, updates or fixes.
+
+6. NO WARRANTY. TO THE FULLEST EXTENT THE LAW ALLOWS, SYNCHOPPER IS PROVIDED "AS IS" AND "AS AVAILABLE", WITH ALL FAULTS AND WITHOUT WARRANTIES OF ANY KIND, EXPRESS, IMPLIED OR STATUTORY, INCLUDING IMPLIED WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, TITLE AND NON-INFRINGEMENT. WE DO NOT WARRANT THAT SYNCHOPPER WILL BE ERROR-FREE OR UNINTERRUPTED, THAT IT WILL WORK WITH ANY PARTICULAR STORAGE PROVIDER, OR THAT YOUR FILES WILL NOT BE LOST, DELETED, OVERWRITTEN, DUPLICATED, CORRUPTED OR EXPOSED. YOU USE SYNCHOPPER AT YOUR OWN RISK.
+
+7. LIMITATION OF LIABILITY. TO THE FULLEST EXTENT THE LAW ALLOWS, WE WILL NOT BE LIABLE FOR ANY LOSS, DELETION, CORRUPTION OR EXPOSURE OF FILES OR DATA, FOR THE COST OF RECOVERING OR REPLACING DATA, OR FOR ANY INDIRECT, INCIDENTAL, SPECIAL, CONSEQUENTIAL, EXEMPLARY OR PUNITIVE DAMAGES, LOST PROFITS OR BUSINESS INTERRUPTION, ARISING FROM OR RELATED TO SYNCHOPPER OR THESE TERMS, WHATEVER THE LEGAL THEORY AND EVEN IF WE WERE TOLD THE DAMAGE WAS POSSIBLE. OUR TOTAL LIABILITY FOR ALL CLAIMS WILL NOT EXCEED THE GREATER OF (A) THE AMOUNT YOU PAID US FOR SYNCHOPPER IN THE 12 MONTHS BEFORE THE CLAIM AROSE, OR (B) US$50. THESE LIMITS APPLY EVEN IF A REMEDY FAILS OF ITS ESSENTIAL PURPOSE.
+
+8. Where the law says otherwise. Some places do not allow some of these exclusions or limits, particularly for consumers. Nothing in these terms limits liability that cannot legally be limited or takes away rights that cannot legally be waived. In those places, sections 6 and 7 apply only as far as the law allows.
+
+9. Ending. You can stop at any time by uninstalling SyncHopper. Your license ends automatically if you break these terms. Sections 4, 6, 7, 8, 10 and 11 continue to apply.
+
+10. Governing law. These terms are governed by the laws of the State of Michigan, USA, without regard to its conflict-of-law rules. Disputes will be heard in the state or federal courts located in Michigan, unless the consumer law where you live gives you the right to bring a claim there.
+
+11. General. These terms are the whole agreement between you and us about SyncHopper. If part of them cannot be enforced, the rest stays in effect. We may update these terms. SyncHopper will show you the new terms, and continuing to use it means you accept them.
+
+12. Contact. Cover Two Strategies LLC, 230 N. Washington Sq., Suite 101, Lansing, MI 48933, USA. info@covertwogames.com

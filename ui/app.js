@@ -33,7 +33,7 @@
   let view = "loading";
   let wiz = null; // setup wizard working values
   let review = null; // open review dialog: { id, kind, modal }
-  const VIEWS = ["loading", "wizard", "main", "upload", "settings", "general", "add"];
+  const VIEWS = ["loading", "terms", "wizard", "main", "upload", "settings", "general", "add"];
   // The screens that have the accounts column beside them.
   const WITH_COLUMN = ["main", "upload", "settings", "general", "add"];
 
@@ -452,10 +452,52 @@
     updateReconnect();
   }
 
+  // The Terms of Use as paragraphs. The first two lines (the name and the
+  // date) become a small line of their own, and each numbered section's
+  // heading is set in bold.
+  function termsHtml(text) {
+    const blocks = String(text || "").trim().split(/\n\s*\n/);
+    return blocks
+      .map((b, i) => {
+        const t = b.trim();
+        if (i === 0) {
+          const dated = t.split("\n").slice(1).join(" ").trim();
+          return dated ? '<p class="small muted">' + esc(dated) + "</p>" : "";
+        }
+        const m = /^(\d+\.\s[^.]+\.)\s*([\s\S]*)$/.exec(t);
+        return m ? "<p><strong>" + esc(m[1]) + "</strong> " + esc(m[2]) + "</p>" : "<p>" + esc(t) + "</p>";
+      })
+      .join("");
+  }
+
+  // Until the terms are agreed to, they are all the window shows.
+  function showTerms() {
+    openModals.slice().forEach((m) => m.cancel());
+    $("#toast").hidden = true;
+    if ($("#tm-text").dataset.version !== RAW.terms.version) {
+      $("#tm-text").dataset.version = RAW.terms.version;
+      $("#tm-text").innerHTML = termsHtml(RAW.terms.text);
+      $("#tm-text").scrollTop = 0;
+    }
+    if (view !== "terms") {
+      view = "terms";
+      VIEWS.forEach((v) => {
+        $("#view-" + v).hidden = v !== "terms";
+      });
+      $("#accounts").hidden = true;
+    }
+  }
+
   function onState(state) {
     const shown = cur;
     RAW = state;
     compose();
+    if (RAW.terms && !RAW.terms.accepted) {
+      showTerms();
+      return;
+    }
+    // Agreed to just now: carry on as when the app opens.
+    if (view === "terms") view = "loading";
     const any = readyAccounts().length > 0;
     if (view === "loading") {
       if (any) {
@@ -1585,7 +1627,7 @@
     }
     setText($("#st-account"), S.account.email || c + " account");
     setText($("#st-reconnect-note"), "Sign in again, for example after changing your password.");
-    setText($("#st-disconnect-note"), "Stops using this account here. Files stay on this PC and in " + c + ".");
+    setText($("#st-disconnect-note"), "Removes this account from SyncHopper. Files stay on this PC and in " + c + ".");
     setText($("#st-drive-label"), c + " drive");
     setText($("#st-sidebar-label"), S.name + " in File Explorer's sidebar");
     setText($("#st-sidebar-note"), S.windows ? "Adds " + S.name + " next to OneDrive and This PC. It opens the folder this account's synced folders are in." : "Only available on Windows.");
@@ -1703,14 +1745,47 @@
 
   $("#st-disconnect").addEventListener("click", async () => {
     const last = readyAccounts().length === 1;
+    const name = S.name;
+    const cloud = C();
+    const drive = S.drive && S.drive.enabled ? " Its network drive (" + S.drive.letter + ":) goes away." : "";
     const ok = await confirmDialog(
-      "Disconnect " + S.name + "?",
-      "SyncHopper stops syncing this account and forgets its sign-in and its folder list. Your files stay where they are, on this PC and in " + C() + "." + (last ? " It is your only account, so setup starts over next." : ""),
-      "Disconnect",
+      "Remove " + name + " from SyncHopper?",
+      "SyncHopper stops syncing this account and forgets its sign-in and its folder list. Nothing is deleted: your files stay on this PC and in " + cloud + "." + drive + (last ? " It is your only account, so setup starts over next." : ""),
+      "Remove",
       true
     );
-    if (ok) await run("remove_account");
+    if (!ok) return;
+    const left = await run("remove_account");
+    // The account's screens go first (that closes any window still open),
+    // then the note about its folders goes on top of what is shown next.
+    const fresh = await invoke("get_state").catch(() => null);
+    if (fresh) onState(fresh);
+    if (left && left.length) removedDialog(name, cloud, left);
   });
+
+  // After an account is removed: where its folders still are on this PC.
+  function removedDialog(name, cloud, folders) {
+    openModal({
+      title: name + " was removed",
+      width: 560,
+      body:
+        "<p>Its folders are still on this PC, as ordinary folders that no longer sync:</p>" +
+        '<ul class="paths">' +
+        folders.map((f) => '<li><button type="button" class="link" data-left-folder="' + esc(f) + '">' + esc(f) + "</button></li>").join("") +
+        "</ul>" +
+        '<p class="small muted">If you don\'t want them here any more, you can delete them. That deletes nothing from ' + esc(cloud) + ". Anything that had not finished syncing exists only in these folders.</p>",
+      buttons: [
+        {
+          label: "Open folder",
+          action: async () => {
+            await run("open_target", { kind: "left_folder", value: folders[0] });
+            return false;
+          },
+        },
+        { label: "Done", kind: "primary" },
+      ],
+    });
+  }
 
   $("#st-rename").addEventListener("click", () => {
     openModal({
@@ -1854,6 +1929,8 @@
     const open = e.target.closest("[data-open]");
     const link = e.target.closest("[data-signin-link]");
     const cancel = e.target.closest("[data-signin-cancel]");
+    const left = e.target.closest("[data-left-folder]");
+    if (left) run("open_target", { kind: "left_folder", value: left.dataset.leftFolder });
     if (open) run("open_target", { kind: open.dataset.open });
     if (link) run("open_target", { kind: "signin_link", value: link.dataset.signinLink });
     if (cancel) run("cancel_sign_in");
@@ -1917,6 +1994,23 @@
 
   $("#ad-log").addEventListener("click", () => run("open_target", { kind: "log" }));
   $("#ad-rclone").addEventListener("click", () => run("open_target", { kind: "rclone_site" }));
+  $("#ad-rclone-support").addEventListener("click", () => run("open_target", { kind: "rclone_sponsor" }));
+  $("#ad-terms").addEventListener("click", () => {
+    openModal({
+      title: "SyncHopper Terms of Use",
+      width: 680,
+      body: '<div class="terms-text" tabindex="0">' + termsHtml(RAW.terms ? RAW.terms.text : "") + "</div>",
+      buttons: [{ label: "Close", kind: "primary" }],
+    });
+  });
+  $("#tm-agree").addEventListener("click", async () => {
+    $("#tm-agree").disabled = true;
+    await run("accept_terms");
+    $("#tm-agree").disabled = false;
+    const fresh = await invoke("get_state").catch(() => null);
+    if (fresh) onState(fresh);
+  });
+  $("#tm-quit").addEventListener("click", () => run("quit_app"));
 
   $("#ad-check").addEventListener("click", async () => {
     const before = S.update ? S.update.status : "";
