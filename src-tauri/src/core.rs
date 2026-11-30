@@ -57,6 +57,11 @@ pub struct EngineInfo {
 
 /// What every account shares: where things live on disk, the saved
 /// settings, the sync engine program and the log file.
+/// The Terms of Use, as shown in the app and by the installer.
+pub const TERMS_TEXT: &str = include_str!("../../TERMS.txt");
+/// Changes whenever the terms do, so everyone is shown the new ones once.
+pub const TERMS_VERSION: &str = "2026-11-29";
+
 pub struct Shared {
     pub data: PathBuf,
     pub test_mode: bool,
@@ -71,6 +76,9 @@ pub struct Shared {
     /// What the saved sign-ins are locked with, once they are. See
     /// `rclone::Signins`.
     config_pass: Mutex<Option<String>>,
+    /// Set by the real program: nothing is started until the person has
+    /// agreed to the Terms of Use.
+    terms_required: std::sync::atomic::AtomicBool,
     /// Stands in for looking on this PC for a service's own app, in tests:
     /// the service's id and the folders its app syncs.
     official: Mutex<Option<(String, Vec<String>)>>,
@@ -83,6 +91,18 @@ impl Shared {
             return if id == provider { folders.clone() } else { Vec::new() };
         }
         crate::util::official_folders(provider, &|name| std::env::var(name).ok(), &|path| std::fs::read_to_string(path).ok())
+    }
+
+    /// From here on SyncHopper does nothing with anyone's files until the
+    /// Terms of Use have been agreed to. The program calls this as it opens.
+    pub fn require_terms(&self) {
+        self.terms_required.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// True when SyncHopper may work: the current terms were agreed to, or
+    /// nothing asks for that (as in tests of everything else).
+    pub fn terms_accepted(&self) -> bool {
+        !self.terms_required.load(std::sync::atomic::Ordering::SeqCst) || self.general().terms_accepted == TERMS_VERSION
     }
 
     /// For tests: act as though `provider`'s own app syncs `folders`.
@@ -105,6 +125,7 @@ impl Shared {
             log_lock: Mutex::new(()),
             runtime: std::sync::OnceLock::new(),
             config_pass: Mutex::new(None),
+            terms_required: std::sync::atomic::AtomicBool::new(false),
             official: Mutex::new(None),
         });
         if opened.migrated {

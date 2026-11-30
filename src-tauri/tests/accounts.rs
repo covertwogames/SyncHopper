@@ -1277,3 +1277,150 @@ async fn accounts_saved_before_colors_get_theirs_in_the_order_they_were_added() 
     let opened = config::open(&old);
     assert_eq!(opened.store.accounts[0].color, "teal");
 }
+
+// ----- the Terms of Use --------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_runs_until_the_terms_are_agreed_to() {
+    // Someone who used an earlier version: one account, one synced folder.
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("koofr")).unwrap();
+    let cloud = dir.path().join("koofr");
+    write(&cloud.join("Docs/a.txt"), "a");
+    let pc;
+    let data = dir.path().join("data");
+    // Starting the whole app looks for the engine where SyncHopper keeps it.
+    std::fs::create_dir_all(data.join("bin")).unwrap();
+    let engine = String::from_utf8_lossy(&std::process::Command::new("sh").args(["-c", "command -v rclone"]).output().unwrap().stdout).trim().to_string();
+    std::fs::copy(&engine, data.join("bin/rclone")).unwrap();
+    let open = |accepting: bool| {
+        let host = Arc::new(TestHost::default());
+        let hub = Hub::new(data.clone(), Some(cloud.to_string_lossy().to_string()), host.clone());
+        hub.shared.set_engine(|e| {
+            e.state = "ready".into();
+            e.exe = Some(PathBuf::from("rclone"));
+        });
+        if accepting {
+            hub.shared.require_terms();
+        }
+        (hub, host)
+    };
+    {
+        // Set up with a version from before there were terms to agree to.
+        let (hub, _) = open(false);
+        let (id, _) = hub.add_account("koofr", SignIn { email: "a@b.c".into(), password: "x".into(), ..Default::default() }).await.unwrap();
+        let app = hub.app(&id).unwrap();
+        pc = dir.path().join("pc/Koofr");
+        app.finish_setup(SetupChoices { feature_sync: true, feature_drive: false, autostart: true, base_folder: pc.to_string_lossy().to_string(), folders: vec!["Docs".into()], listed: vec!["Docs".into()] }).await.unwrap();
+        settled(&app).await;
+        assert_eq!(read(&pc.join("Docs/a.txt")), "a");
+        app.engine.stop_all();
+        app.engine.wait_idle().await;
+    }
+    // While SyncHopper was closed, both sides changed.
+    tick().await;
+    write(&cloud.join("Docs/from-cloud.txt"), "c");
+    write(&pc.join("Docs/from-pc.txt"), "p");
+
+    // The new version opens. The terms have not been agreed to.
+    let (hub, _) = open(true);
+    assert!(!hub.shared.terms_accepted());
+    let snap = hub.snapshot();
+    assert_eq!(snap["terms"]["accepted"], false);
+    assert_eq!(snap["terms"]["version"], synchopper_lib::core::TERMS_VERSION);
+    assert!(snap["terms"]["text"].as_str().unwrap().starts_with("SyncHopper Terms of Use\nLast updated: "));
+    hub.start().await;
+    tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+    let app = hub.apps()[0].clone();
+    assert!(!app.engine.busy());
+    assert!(!cloud.join("Docs/from-pc.txt").exists() && !pc.join("Docs/from-cloud.txt").exists(), "nothing was synced before the terms were agreed to");
+    // Nothing can be started around the terms either.
+    app.start_services().await;
+    app.engine.sync_now(None);
+    assert!(!hub.handle_args(&["synchopper".into(), "--add-folder".into(), pc.join("Other").to_string_lossy().to_string()]));
+    assert!(app.snapshot()["add_request"].is_null());
+    assert_eq!(hub.add_account("pcloud", SignIn::default()).await.unwrap_err(), "Agree to the SyncHopper Terms of Use first.");
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    assert!(!cloud.join("Docs/from-pc.txt").exists() && !pc.join("Docs/from-cloud.txt").exists(), "still nothing");
+    assert_eq!(hub.shared.accounts().len(), 1, "and the account is exactly as it was");
+
+    // Agreeing starts everything, and the folder carries on from where it
+    // was: it is not set up again.
+    hub.accept_terms().await;
+    assert!(hub.shared.terms_accepted());
+    assert_eq!(hub.snapshot()["terms"]["accepted"], true);
+    let (c, p) = (cloud.clone(), pc.clone());
+    wait_for("both sides to catch up", 60, move || c.join("Docs/from-pc.txt").exists() && p.join("Docs/from-cloud.txt").exists()).await;
+    settled(&app).await;
+    assert_eq!(read(&cloud.join("Docs/from-pc.txt")), "p");
+    let log = std::fs::read_to_string(hub.shared.log_path()).unwrap();
+    assert!(log.contains("Waiting for the Terms of Use to be agreed to") && log.contains("The Terms of Use were agreed to"));
+    assert_eq!(log.matches("rebuilding the sync record").count(), 1, "only the very first sync built the record");
+    app.engine.stop_all();
+    app.engine.wait_idle().await;
+    drop(hub);
+
+    // It is remembered: the next start asks nothing.
+    let (again, _) = open(true);
+    assert!(again.shared.terms_accepted());
+    assert!(std::fs::read_to_string(data.join("settings.json")).unwrap().contains(&format!("\"terms_accepted\": \"{}\"", synchopper_lib::core::TERMS_VERSION)));
+    // Terms that change are asked about again.
+    again.shared.change(|s| s.general.terms_accepted = "2020-01-01".into());
+    assert!(!again.shared.terms_accepted());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_terms_text_is_the_file_the_installer_shows() {
+    let text = synchopper_lib::core::TERMS_TEXT;
+    // Plain text the installer's page can show as it is.
+    assert!(text.is_ascii() && !text.contains('\r') && !text.contains('\t'));
+    for part in [
+        "Cover Two Strategies LLC, doing business as Cover Two Games",
+        "SyncHopper is a sync tool, not a backup.",
+        "6. NO WARRANTY.",
+        "7. LIMITATION OF LIABILITY.",
+        "WILL NOT EXCEED THE GREATER OF (A) THE AMOUNT YOU PAID US FOR SYNCHOPPER IN THE 12 MONTHS BEFORE THE CLAIM AROSE, OR (B) US$50.",
+        "laws of the State of Michigan",
+        "230 N. Washington Sq., Suite 101, Lansing, MI 48933, USA. info@covertwogames.com",
+    ] {
+        assert!(text.contains(part), "{part}");
+    }
+    assert_eq!((1..=12).filter(|n| text.contains(&format!("\n\n{n}. "))).count(), 12, "twelve numbered sections");
+    // The installer is pointed at the same file.
+    let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+    assert_eq!(conf["bundle"]["licenseFile"], "../TERMS.txt");
+    assert_eq!(std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../TERMS.txt")).unwrap(), text);
+}
+
+// ----- removing an account -------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread")]
+async fn removing_an_account_says_which_folders_it_leaves_on_this_pc() {
+    let rig = HubRig::new();
+    // An account with its own folder and one synced folder kept elsewhere.
+    let koofr = rig.add("koofr", "pc/Koofr", &[]).await;
+    write(&rig.cloud(koofr.id()).join("Docs/a.txt"), "a");
+    write(&rig.cloud(koofr.id()).join("Scans/s.txt"), "s");
+    koofr.engine.add_pair(&rig.path("pc/Koofr/Docs").to_string_lossy(), "Docs").unwrap();
+    std::fs::create_dir_all(rig.path("elsewhere/Scans")).unwrap();
+    koofr.engine.add_pair(&rig.path("elsewhere/Scans").to_string_lossy(), "Scans").unwrap();
+    settled(&koofr).await;
+    // One that only uploads, and one whose folder was never synced into.
+    let (uploads, _) = rig.hub.add_account("pcloud", SignIn::default()).await.unwrap();
+    rig.hub.app(&uploads).unwrap().finish_setup(SetupChoices { feature_sync: false, base_folder: String::new(), ..rig.choices("pc/unused", &[]) }).await.unwrap();
+    let empty = rig.add("filen", "pc/Filen", &[]).await;
+    std::fs::create_dir_all(rig.path("pc/Filen")).unwrap();
+
+    assert_eq!(rig.hub.remove_account(&uploads).await.unwrap(), Vec::<String>::new());
+    assert_eq!(rig.hub.remove_account(empty.id()).await.unwrap(), Vec::<String>::new());
+    assert!(rig.hub.left_behind().is_empty());
+
+    let left = rig.hub.remove_account(koofr.id()).await.unwrap();
+    assert_eq!(left, vec![rig.path("pc/Koofr").to_string_lossy().to_string(), rig.path("elsewhere/Scans").to_string_lossy().to_string()]);
+    assert_eq!(rig.hub.left_behind(), left, "the window may open exactly these");
+    // And they are left: every file is still there, on both sides.
+    assert_eq!(read(&rig.path("pc/Koofr/Docs/a.txt")), "a");
+    assert_eq!(read(&rig.path("elsewhere/Scans/s.txt")), "s");
+    assert_eq!(read(&rig.path("koofr/Docs/a.txt")), "a");
+    assert!(rig.hub.shared.accounts().is_empty());
+}

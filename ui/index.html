@@ -26,6 +26,19 @@
   <p class="muted">Starting SyncHopper</p>
 </main>
 
+<!-- The Terms of Use, shown until they are agreed to -->
+<main id="view-terms" class="view terms" hidden>
+  <header>
+    <h1>SyncHopper Terms of Use</h1>
+    <p class="muted">Please read these terms. SyncHopper changes and deletes files on your PC and in your cloud accounts, so keep your own backups.</p>
+  </header>
+  <div id="tm-text" class="terms-text" tabindex="0" role="document" aria-label="Terms of Use"></div>
+  <div class="terms-foot">
+    <button type="button" class="btn" id="tm-quit">Quit SyncHopper</button>
+    <button type="button" class="btn primary" id="tm-agree">I agree</button>
+  </div>
+</main>
+
 <!-- Setup wizard -->
 <main id="view-wizard" class="view wizard" hidden>
   <nav class="steps" aria-label="Setup steps">
@@ -129,7 +142,7 @@
             </div>
             <div class="setting">
               <span class="small muted" id="st-disconnect-note"></span>
-              <button type="button" class="btn" id="st-disconnect">Disconnect</button>
+              <button type="button" class="btn" id="st-disconnect">Remove account</button>
             </div>
           </div>
         </section>
@@ -241,14 +254,16 @@
               <input id="ad-app-update" type="checkbox" data-set="auto_update_app">
               <label for="ad-app-update"><span>Check for SyncHopper updates automatically</span><span class="small muted" id="ad-app-note"></span></label>
             </div>
-            <div class="row sub">
+            <div class="row sub gap12">
               <button type="button" class="btn" id="ad-check">Check for updates now</button>
+              <button type="button" class="link" id="ad-terms">Terms of Use</button>
             </div>
             <div class="check">
               <input id="ad-update" type="checkbox" data-set="auto_update_engine">
               <label for="ad-update"><span>Keep the sync engine up to date automatically</span><span class="small muted" id="ad-engine-note"></span></label>
             </div>
             <p class="small muted sub">rclone is free, open-source software by Nick Craig-Wood and the rclone contributors. <button type="button" class="link" id="ad-rclone">rclone.org</button></p>
+            <p class="small sub"><button type="button" class="link" id="ad-rclone-support">If SyncHopper is useful to you, please support rclone.</button></p>
           </div>
         </section>
       </div>

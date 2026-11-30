@@ -1069,6 +1069,27 @@ pub const NETWORK_WORDS: &[&str] = &[
 /// `error_words` relies on it to tell an account's path from other text.
 pub const REMOTE_PREFIX: &str = "shacct";
 
+/// True when what came back is the "you have been blocked" page of a
+/// firewall that stands in front of the service, instead of an answer from
+/// the service itself. A provider's firewall (Cloudflare, most often) looks
+/// at what is being sent and turns some uploads away: program files, or
+/// files whose contents look like an attack to it.
+pub fn is_firewall_block(raw: &str) -> bool {
+    let l = raw.to_lowercase();
+    [
+        // Cloudflare
+        "sorry, you have been blocked",
+        "attention required! | cloudflare",
+        // Others that name themselves on their block pages
+        "sucuri website firewall",
+        "mod_security",
+        "modsecurity",
+        "incapsula incident id",
+    ]
+    .iter()
+    .any(|w| l.contains(w))
+}
+
 /// True when the text describes a dropped or failed connection.
 pub fn is_network_error(raw: &str) -> bool {
     let l = error_words(raw);

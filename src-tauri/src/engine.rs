@@ -409,7 +409,8 @@ pub fn classify(res: &RunResult) -> Verdict {
 /// requests), "cert", "busy", "locked" (part of the file locked by another
 /// program), "virus", "onedrive" (online-only and OneDrive not running),
 /// "cantaccess", "unreadable", "denied", "permanent", "rejected" (Koofr
-/// refused it) and "unknown". The engine adds "koofr_name" for names Koofr
+/// refused it), "firewall" (a firewall in front of the service turned the
+/// file away) and "unknown". The engine adds "koofr_name" for names Koofr
 /// refuses, since that depends on the path.
 ///
 /// "auth", "quota" and "disk" are problems for the whole folder, "drive" is
@@ -424,6 +425,10 @@ pub fn issue_kind(msg: &str) -> &'static str {
     if is_blocked_message(msg) {
         // The system won't run the engine. Not about any file or folder.
         "blocked"
+    } else if crate::rclone::is_firewall_block(msg) {
+        // First of the rest: what came back is a whole web page, and words
+        // on it must not be read as something else.
+        "firewall"
     } else if code("429") || has(&["too many requests", "too_many_requests", "too_many_write_operations", "too many write operations"]) {
         "throttled"
     } else if is_auth_error(&l) || is_locked_signins(msg) {
@@ -500,8 +505,9 @@ fn retry_delay(kind: &str, tries: u32) -> u64 {
         // Cheap to check: the file is looked at locally before anything is sent.
         "busy" | "denied" => 120,
         // Koofr refused it. Most likely it never will accept it, but a daily
-        // look costs nothing in case it was a one-off.
-        "rejected" => 24 * 3600,
+        // look costs nothing in case it was a one-off. The same for a file
+        // a firewall in front of the service turned away.
+        "rejected" | "firewall" => 24 * 3600,
         "unreadable" => 3600,
         // "locked" goes here too: a file with part of it locked still opens,
         // so the quick local check can't see it and every try is a real one.
@@ -556,6 +562,7 @@ pub fn file_reason(p: &Provider, kind: &str, object_type: &str, raw: &str) -> St
                 format!("This file's name can't be used on Windows or in {cloud}.")
             }
         }
+        "firewall" => format!("{cloud}'s server blocked this file. Its firewall refused the upload, which usually means the provider does not allow this kind of file. The rest of the folder keeps syncing."),
         "rejected" => format!("{cloud} refused this file. This usually means its name can't be used there, for example when a folder with the same name already exists in {cloud}."),
         _ => friendly_known(p, raw).unwrap_or_else(|| FILE_UNEXPECTED.to_string()),
     }
@@ -3241,6 +3248,23 @@ mod tests {
         assert!(file_reason(&KOOFR, "cantaccess", "", "open C:\\Users\\r\\OneDrive\\a.txt: The file cannot be accessed by the system.").contains("start OneDrive"));
         assert!(file_reason(&KOOFR, "unreadable", "", "").contains("drive may be failing"));
         assert!(file_reason(&KOOFR, "rejected", "", "").starts_with("Koofr refused this file."));
+        // A firewall in front of the service sent its block page back in
+        // place of an answer. This is the shape of a real one, shortened.
+        let page = "Failed to copy: unchunked simple update failed: <!DOCTYPE html>\n<html class=\"no-js\" lang=\"en-US\">\n<head>\n<title>Attention Required! | Cloudflare</title>\n</head>\n<body>\n<h1 data-translate=\"block_headline\">Sorry, you have been blocked</h1>\n<h2><span>You are unable to access</span> provider.example</h2>\n<p>This website is using a security service to protect itself from online attacks. The action you just performed triggered the security solution. There are several actions that could trigger this block including submitting a certain word or phrase, a SQL command or malformed data.</p>\n<p>Please enable cookies.</p>\n<a href=\"https://www.cloudflare.com/5xx-error-landing\">Cloudflare</a>\n</body>\n</html>: 403 Forbidden";
+        assert_eq!(issue_kind(page), "firewall");
+        assert_eq!(
+            file_reason(&crate::providers::NEXTCLOUD, issue_kind(page), "", page),
+            "Nextcloud's server blocked this file. Its firewall refused the upload, which usually means the provider does not allow this kind of file. The rest of the folder keeps syncing."
+        );
+        assert!(!outage_kind("firewall") && !never_retried("firewall"));
+        assert_eq!(retry_delay("firewall", 1), 24 * 3600);
+        for other in ["<html><body><h1>Access Denied - Sucuri Website Firewall</h1></body></html>: 403 Forbidden", "<html><body>Not Acceptable! An appropriate representation could not be found. Mod_Security</body></html>: 406 Not Acceptable"] {
+            assert_eq!(issue_kind(other), "firewall", "{other}");
+        }
+        // An ordinary refusal, or a file that only has such words in its
+        // name, is not one.
+        assert_eq!(issue_kind("Failed to copy: 403 Forbidden"), "unknown");
+        assert_eq!(issue_kind("Failed to copy Cloudflare notes/blocked.txt: 403 Forbidden"), "unknown");
         assert!(file_reason(&KOOFR, "throttled", "", "").contains("Limit requests to Koofr"));
         assert_eq!(drive_problem_text("The device is not ready."), "Windows can't reach the drive this folder is on. It may be unplugged.");
         assert!(drive_problem_text("The media is write protected.").contains("write-protected"));

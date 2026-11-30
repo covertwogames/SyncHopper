@@ -161,6 +161,17 @@ ul, ol { list-style: none; margin: 0; padding: 0; }
 .view { height: 100%; }
 .center { display: flex; align-items: center; justify-content: center; }
 .page { display: flex; flex-direction: column; gap: 14px; padding: 16px 28px; }
+
+/* The Terms of Use: a heading, the text in a box that scrolls, two buttons */
+.terms { display: flex; flex-direction: column; gap: 14px; max-width: 860px; margin: 0 auto; padding: 24px 28px 20px; }
+.terms[hidden] { display: none; }
+.terms > header { display: flex; flex-direction: column; gap: 6px; }
+.terms-text { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); font-size: 13px; line-height: 19px; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.terms-foot { display: flex; justify-content: flex-end; gap: 8px; }
+.dialog .terms-text { max-height: 380px; }
+.dialog ul.paths { display: flex; flex-direction: column; gap: 6px; }
+.dialog ul.paths li { padding: 8px 10px; border-radius: 4px; background: var(--subtle); overflow-wrap: anywhere; }
+.dialog ul.paths .link { text-align: left; overflow-wrap: anywhere; }
 .page-head { display: flex; align-items: flex-start; gap: 8px; flex-shrink: 0; }
 .page-head.split { align-items: flex-end; justify-content: space-between; gap: 16px; }
 .page-head > .btn.icon { margin-left: -8px; }
