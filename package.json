@@ -1,7 +1,7 @@
 {
   "name": "synchopper",
   "private": true,
-  "version": "0.4.96",
+  "version": "0.5.0",
   "description": "Two-way sync for cloud storage, built on rclone",
   "scripts": {
     "tauri": "tauri",
