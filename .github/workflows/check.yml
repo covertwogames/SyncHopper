@@ -1,0 +1,152 @@
+name: Check
+
+# Builds SyncHopper and runs its tests on Linux, macOS and Windows after every
+# push to main. It signs nothing, packages nothing and publishes nothing:
+# releases come only from version tags, through release.yml, and the daily
+# sync engine job is engine.yml. This file touches neither.
+#
+# macOS and Windows are being brought up. While "bringup" is true for a system,
+# a failed step there is reported in the log but does not fail the run. Linux
+# always has to pass.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The rclone the tests run against. Keep it the same as the engine the app ships with.
+  # The name must not start with RCLONE_: rclone reads such variables as its own settings.
+  ENGINE_VERSION: v1.76.0
+  CARGO_TERM_COLOR: never
+
+jobs:
+  check:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            os: ubuntu-22.04
+            rclone: linux-amd64
+            bringup: false
+          - name: macOS
+            os: macos-latest
+            rclone: osx-arm64
+            bringup: true
+          - name: Windows
+            os: windows-latest
+            rclone: windows-amd64
+            bringup: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: check
+
+      - name: Install the Linux build libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev xvfb dbus unzip
+
+      - name: Get rclone for the tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="rclone-${ENGINE_VERSION}-${{ matrix.rclone }}"
+          work="${RUNNER_TEMP//\\//}/rclone"
+          mkdir -p "$work"
+          cd "$work"
+          curl -fsSL --retry 3 -o "$name.zip" "https://downloads.rclone.org/${ENGINE_VERSION}/$name.zip"
+          curl -fsSL --retry 3 -o SHA256SUMS "https://downloads.rclone.org/${ENGINE_VERSION}/SHA256SUMS"
+          want="$(grep " $name.zip\$" SHA256SUMS | awk '{print $1}' || true)"
+          if command -v sha256sum >/dev/null 2>&1; then
+            got="$(sha256sum "$name.zip" | awk '{print $1}')"
+          else
+            got="$(shasum -a 256 "$name.zip" | awk '{print $1}')"
+          fi
+          if [ -z "$want" ] || [ "$want" != "$got" ]; then
+            echo "The rclone download does not match rclone's published checksum."
+            exit 1
+          fi
+          unzip -q "$name.zip"
+          echo "$work/$name" >> "$GITHUB_PATH"
+          "$work/$name/rclone" version | head -n 1
+
+      - name: Build
+        id: build
+        continue-on-error: ${{ matrix.bringup }}
+        run: cargo build --manifest-path src-tauri/Cargo.toml --locked
+
+      - name: Test
+        id: test
+        if: steps.build.outcome == 'success'
+        continue-on-error: ${{ matrix.bringup }}
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked
+
+      - name: Start the app (Linux)
+        id: start_linux
+        if: runner.os == 'Linux' && steps.build.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        run: |
+          home="$RUNNER_TEMP/home"
+          mkdir -p "$home"
+          set +e
+          HOME="$home" XDG_DATA_HOME="$home/.local/share" XDG_CONFIG_HOME="$home/.config" \
+            timeout 30 xvfb-run -a dbus-run-session -- src-tauri/target/debug/synchopper > "$RUNNER_TEMP/app.out" 2>&1
+          code=$?
+          set -e
+          echo "Exit code $code. 124 means it was still running after 30 seconds, which is what should happen."
+          echo "--- what the app printed"
+          tail -n 40 "$RUNNER_TEMP/app.out" || true
+          echo "--- the app's own log"
+          log="$home/.local/share/com.covertwogames.synchopper/logs/synchopper.log"
+          if [ -f "$log" ]; then tail -n 40 "$log"; else echo "(no log file)"; fi
+          [ "$code" = "124" ]
+
+      - name: Start the app (macOS)
+        id: start_macos
+        if: runner.os == 'macOS' && steps.build.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        run: |
+          src-tauri/target/debug/synchopper > "$RUNNER_TEMP/app.out" 2>&1 &
+          pid=$!
+          sleep 30
+          if kill -0 "$pid" 2>/dev/null; then
+            echo "Still running after 30 seconds, which is what should happen."
+            kill "$pid" || true
+            result=0
+          else
+            wait "$pid" && code=0 || code=$?
+            echo "It stopped by itself with exit code $code."
+            result=1
+          fi
+          echo "--- what the app printed"
+          tail -n 40 "$RUNNER_TEMP/app.out" || true
+          echo "--- the app's own log"
+          log="$HOME/Library/Application Support/com.covertwogames.synchopper/logs/synchopper.log"
+          if [ -f "$log" ]; then tail -n 40 "$log"; else echo "(no log file)"; fi
+          exit "$result"
+
+      - name: Summary
+        if: always()
+        shell: bash
+        run: |
+          echo "RESULT ${{ matrix.name }}: build=${{ steps.build.outcome }} test=${{ steps.test.outcome }} start_linux=${{ steps.start_linux.outcome }} start_macos=${{ steps.start_macos.outcome }}"
