@@ -817,7 +817,9 @@ mod bus {
     }
 }
 
-#[cfg(test)]
+// These tests are about Linux paths and files, so they run where paths work
+// that way: on Linux and on a Mac, not on Windows.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
