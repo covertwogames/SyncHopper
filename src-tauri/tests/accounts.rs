@@ -17,6 +17,23 @@ use synchopper_lib::filen;
 use synchopper_lib::providers;
 use synchopper_lib::rclone;
 
+/// rclone's browser sign-in always listens on the same port, so the tests
+/// that start one take turns. Each waits here until the port is free and keeps
+/// its turn until it is finished. Without this they collide whenever two of
+/// them happen to run at the same moment.
+static SIGN_IN_PORT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+async fn sign_in_port() -> tokio::sync::MutexGuard<'static, ()> {
+    let turn = SIGN_IN_PORT.lock().await;
+    for _ in 0..100 {
+        if std::net::TcpListener::bind("127.0.0.1:53682").is_ok() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    turn
+}
+
 /// The whole app with plain folders standing in for the cloud accounts. The
 /// first account's files are in `koofr`; later accounts get a folder each
 /// next to it.
@@ -961,6 +978,7 @@ async fn saving_and_trying_out_a_sign_in_never_puts_it_on_the_disk_unlocked() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_sign_in_the_engine_writes_itself_stays_locked_too() {
+    let _turn = sign_in_port().await;
     // Browser sign-ins (pCloud, kDrive) are written by the engine once the
     // browser comes back. This runs the same call with a kind of account
     // that needs no browser.
@@ -984,6 +1002,7 @@ async fn a_sign_in_the_engine_writes_itself_stays_locked_too() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_engine_starts_a_kdrive_sign_in_without_asking_anything_more() {
+    let _turn = sign_in_port().await;
     // As far as it can go without Infomaniak: the engine takes the kDrive's
     // number, opens its sign-in page on this PC and waits, and that page
     // sends the browser on to Infomaniak's own sign-in.
@@ -1063,6 +1082,7 @@ async fn a_kdrive_account_needs_its_number_and_keeps_it_for_reconnecting() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_engine_starts_a_dropbox_sign_in_without_asking_anything_more() {
+    let _turn = sign_in_port().await;
     // As far as it can go without Dropbox: the engine opens its sign-in page
     // on this PC and waits, that page sends the browser on to Dropbox's own
     // sign-in, and Paper documents are set to stay hidden.
