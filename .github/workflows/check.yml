@@ -93,11 +93,21 @@ jobs:
         continue-on-error: ${{ matrix.bringup }}
         run: cargo build --manifest-path src-tauri/Cargo.toml --locked
 
+      # A Mac keeps its temporary folders under /var, which SyncHopper refuses to sync because
+      # it is a system folder. The tests make their folders in the temporary area, so on a Mac
+      # they are pointed at a folder under /Users instead, where a real synced folder would be.
+      - name: Give the tests a folder a Mac user could really sync
+        if: runner.os == 'macOS'
+        shell: bash
+        run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+
+      # --no-fail-fast: run every test file even after one of them has failures, so one run
+      # shows everything that is wrong.
       - name: Test
         id: test
         if: steps.build.outcome == 'success'
         continue-on-error: ${{ matrix.bringup }}
-        run: cargo test --manifest-path src-tauri/Cargo.toml --locked
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked --no-fail-fast
 
       - name: Start the app (Linux)
         id: start_linux
