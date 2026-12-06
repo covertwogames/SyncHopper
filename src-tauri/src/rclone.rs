@@ -423,6 +423,9 @@ impl Rclone {
     /// window on Windows.
     pub fn command(&self, args: &[String]) -> Command {
         let mut c = Command::new(&self.exe);
+        // The engine is a program of its own, and it starts others (the
+        // browser, for a sign-in). None of them belong inside an AppImage.
+        crate::linux::plain_env_tokio(&mut c);
         c.args(args);
         c.arg("--config").arg(&self.config);
         c.arg("--cache-dir").arg(&self.cache);
@@ -844,6 +847,7 @@ enum Probe {
 
 async fn probe(exe: &Path) -> Probe {
     let mut cmd = Command::new(exe);
+    crate::linux::plain_env_tokio(&mut cmd);
     cmd.arg("version").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     platform::hide_window(&mut cmd);
     let out = match tokio::time::timeout(Duration::from_secs(20), cmd.output()).await {

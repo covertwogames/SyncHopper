@@ -1692,7 +1692,7 @@
     $("#st-auto").disabled = !s.feature_sync;
     const up = S.update || {};
     let appNote = "You have SyncHopper " + S.version + ".";
-    if (!up.enabled) appNote += osText(" This copy was built on this PC, so it can't update itself. Install the release version to get updates.");
+    if (!up.enabled) appNote += LINUX() ? " This is a test build, so it doesn't update itself." : osText(" This copy was built on this PC, so it can't update itself. Install the release version to get updates.");
     else if (up.status === "checking") appNote += " Checking for updates.";
     else if (up.status === "current") appNote += " It's the newest version.";
     else if (up.status === "available") appNote += " Version " + up.version + " is available. Install it from the main window." + (LINUX() && DESK().install === "package" ? " Linux asks for your password to install the update." : "");

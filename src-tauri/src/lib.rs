@@ -75,7 +75,7 @@ impl Host for TauriHost {
     }
 
     fn open_url(&self, url: &str) {
-        let _ = self.handle.opener().open_url(url, None::<&str>);
+        let _ = open_url(&self.handle, url);
     }
 
     fn set_autostart(&self, on: bool) -> Result<(), String> {
@@ -679,25 +679,44 @@ async fn pick_upload(handle: AppHandle, folders: bool) -> Result<Vec<String>, St
     Ok(pick(&handle, folders, true, None).await)
 }
 
+/// Opens a web page in the browser. An AppImage copy on Linux starts the
+/// browser itself, so that the browser does not inherit the AppImage's own
+/// libraries. Every other copy opens it the way it always has.
+fn open_url(handle: &AppHandle, url: &str) -> Result<(), String> {
+    if linux::open_outside(url) {
+        return Ok(());
+    }
+    handle.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())
+}
+
+/// Opens a file or folder with the program the desktop has for it.
+fn open_path(handle: &AppHandle, path: &str) -> Result<(), String> {
+    if linux::open_outside(path) {
+        return Ok(());
+    }
+    handle.opener().open_path(path, None::<&str>).map_err(|e| e.to_string())
+}
+
 /// Opens a web page, file or folder. `account` says whose drive or folder
 /// is meant, for the targets that belong to one account.
 #[tauri::command]
 fn open_target(hub: Ctx<'_>, handle: AppHandle, kind: String, account: Option<String>, value: Option<String>) -> Result<(), String> {
-    let opener = handle.opener();
+    let page = |url: &str| open_url(&handle, url);
+    let place = |path: &str| open_path(&handle, path);
     let settings = || -> Result<config::Settings, String> { Ok(hub.app(account.as_deref().unwrap_or_default())?.core.settings()) };
-    let result = match kind.as_str() {
-        "koofr_password_page" => opener.open_url(providers::KOOFR_PASSWORD_URL, None::<&str>),
-        "drime_token_page" => opener.open_url(providers::DRIME_URL, None::<&str>),
-        "winfsp_page" => opener.open_url(app::WINFSP_URL, None::<&str>),
-        "rclone_site" => opener.open_url(app::RCLONE_URL, None::<&str>),
-        "rclone_sponsor" => opener.open_url(app::RCLONE_SPONSOR_URL, None::<&str>),
+    match kind.as_str() {
+        "koofr_password_page" => page(providers::KOOFR_PASSWORD_URL),
+        "drime_token_page" => page(providers::DRIME_URL),
+        "winfsp_page" => page(app::WINFSP_URL),
+        "rclone_site" => page(app::RCLONE_URL),
+        "rclone_sponsor" => page(app::RCLONE_SPONSOR_URL),
         // A folder the account that was just removed left on this PC.
         "left_folder" => {
             let folder = value.unwrap_or_default();
             if !hub.left_behind().contains(&folder) {
                 return Err("That folder can't be opened from here.".into());
             }
-            opener.open_path(folder, None::<&str>)
+            place(&folder)
         }
         // The sign-in page the engine is waiting on. It is always on this PC.
         "signin_link" => {
@@ -708,34 +727,33 @@ fn open_target(hub: Ctx<'_>, handle: AppHandle, kind: String, account: Option<St
             if !local && !hub.apps().iter().any(|a| a.pending_link().as_deref() == Some(link.as_str())) {
                 return Err("That sign-in link can't be opened.".into());
             }
-            opener.open_url(link, None::<&str>)
+            page(&link)
         }
         "log" => {
             let path = hub.shared.log_path();
             if !path.exists() {
                 hub.shared.log("Log opened");
             }
-            opener.open_path(path.to_string_lossy(), None::<&str>)
+            place(&path.to_string_lossy())
         }
-        "drive" if cfg!(target_os = "linux") => opener.open_path(hub.app(account.as_deref().unwrap_or_default())?.drive.view().path, None::<&str>),
-        "drive" => opener.open_path(format!("{}:\\", settings()?.drive_letter), None::<&str>),
+        "drive" if cfg!(target_os = "linux") => place(&hub.app(account.as_deref().unwrap_or_default())?.drive.view().path),
+        "drive" => place(&format!("{}:\\", settings()?.drive_letter)),
         "base_folder" => {
             let base = settings()?.base_folder.trim().to_string();
             if base.is_empty() {
                 return Err(format!("This account has no folder on {pc} yet.", pc = crate::wording::THIS_PC));
             }
-            opener.open_path(base, None::<&str>)
+            place(&base)
         }
         "pair_folder" => {
             let id = value.unwrap_or_default();
             match settings()?.pairs.iter().find(|p| p.id == id) {
-                Some(p) => opener.open_path(p.local.clone(), None::<&str>),
+                Some(p) => place(&p.local),
                 None => return Err("That folder is no longer synced.".into()),
             }
         }
-        other => return Err(format!("Unknown target: {other}")),
-    };
-    result.map_err(|e| e.to_string())
+        other => Err(format!("Unknown target: {other}")),
+    }
 }
 
 #[tauri::command]

@@ -31,7 +31,9 @@ impl Drive {
             return;
         }
         if let Some(helper) = linux::fuse_helper() {
-            let _ = std::process::Command::new(helper)
+            let mut cmd = std::process::Command::new(helper);
+            linux::plain_env(&mut cmd);
+            let _ = cmd
                 .arg("-u")
                 .arg("-z")
                 .arg(&path)

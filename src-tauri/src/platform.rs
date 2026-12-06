@@ -22,6 +22,7 @@ pub fn hide_window(cmd: &mut Command) {
 
 async fn run(program: &str, args: &[&str], timeout: Duration) -> Result<(bool, String, String), String> {
     let mut cmd = Command::new(program);
+    crate::linux::plain_env_tokio(&mut cmd);
     cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     hide_window(&mut cmd);
     let out = tokio::time::timeout(timeout, cmd.output())

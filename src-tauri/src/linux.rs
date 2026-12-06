@@ -126,6 +126,108 @@ pub fn launch_path(exe: &Path) -> PathBuf {
     }
 }
 
+// ----- programs started from an AppImage ----------------------------------
+
+/// What has to change in the environment before a program that is not part
+/// of SyncHopper is started from an AppImage copy.
+///
+/// An AppImage carries its own copies of many of the system's libraries, and
+/// points a long list of settings at them. Everything it starts inherits
+/// those settings. A browser or file manager started that way looks for its
+/// libraries inside SyncHopper, and on a system newer than the one SyncHopper
+/// was built on it does not start at all.
+///
+/// So anything that points into the AppImage is taken back out. Each change
+/// is a name with its new value, or `None` to take the name away.
+pub fn outside_changes(vars: &[(String, String)], appdir: &str) -> Vec<(String, Option<String>)> {
+    let appdir = appdir.trim_end_matches('/');
+    if !appdir.starts_with('/') || appdir.len() < 2 {
+        return Vec::new();
+    }
+    let inside = |piece: &str| piece.strip_prefix(appdir).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
+    let mut changes = Vec::new();
+    for (name, value) in vars {
+        // Set by the AppImage, about the AppImage. GTK_THEME is forced by it too.
+        if matches!(name.as_str(), "APPDIR" | "APPIMAGE" | "ARGV0" | "OWD" | "GTK_THEME") {
+            changes.push((name.clone(), None));
+            continue;
+        }
+        if !value.split(':').any(inside) {
+            continue;
+        }
+        let mut kept: Vec<&str> = value.split(':').filter(|piece| !piece.is_empty() && !inside(piece)).collect();
+        // The AppImage puts /usr/share in the list of data folders even when
+        // there was no list, and a list of only that hides the usual ones.
+        if name == "XDG_DATA_DIRS" && kept == ["/usr/share"] {
+            kept.clear();
+        }
+        changes.push((name.clone(), (!kept.is_empty()).then(|| kept.join(":"))));
+    }
+    changes
+}
+
+/// The folder an AppImage copy runs from, and `None` for every other copy.
+fn appimage_dir() -> Option<String> {
+    if !enabled() {
+        return None;
+    }
+    std::env::var("APPIMAGE").ok().filter(|p| p.starts_with('/'))?;
+    std::env::var("APPDIR").ok().filter(|p| p.starts_with('/') && p.len() > 1)
+}
+
+/// The changes for this copy: none unless it is an AppImage.
+fn outside_env() -> Vec<(String, Option<String>)> {
+    let Some(appdir) = appimage_dir() else { return Vec::new() };
+    let vars: Vec<(String, String)> = std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).collect();
+    outside_changes(&vars, &appdir)
+}
+
+/// Gives a program that is not part of SyncHopper the environment it would
+/// have had if SyncHopper were not an AppImage. Does nothing in any other copy.
+pub fn plain_env(cmd: &mut std::process::Command) {
+    for (name, value) in outside_env() {
+        match value {
+            Some(value) => cmd.env(name, value),
+            None => cmd.env_remove(name),
+        };
+    }
+}
+
+/// The same, for the commands that are waited on in the background.
+pub fn plain_env_tokio(cmd: &mut tokio::process::Command) {
+    for (name, value) in outside_env() {
+        match value {
+            Some(value) => cmd.env(name, value),
+            None => cmd.env_remove(name),
+        };
+    }
+}
+
+/// Opens a web page, file or folder with the desktop's own program for it,
+/// from an AppImage copy. `false` means nothing was started here, and the
+/// usual way of opening things should be used: that is every other copy, and
+/// a desktop without the standard `xdg-open`.
+pub fn open_outside(target: &str) -> bool {
+    let Some(appdir) = appimage_dir() else { return false };
+    let Some(program) = which("xdg-open").filter(|p| !p.starts_with(&appdir)) else { return false };
+    let mut cmd = std::process::Command::new(program);
+    cmd.arg(target).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    plain_env(&mut cmd);
+    // An AppImage runs from inside itself. What it opens should not.
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from).filter(|h| h.is_dir()) {
+        cmd.current_dir(home);
+    }
+    match cmd.spawn() {
+        Ok(mut child) => {
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+            true
+        }
+        Err(_) => false,
+    }
+}
+
 /// Starts SyncHopper again in a couple of seconds, with the same arguments.
 /// Used when this copy was started while an earlier one was still closing:
 /// the two cannot hand over, so this copy steps aside and comes back once the
@@ -137,7 +239,9 @@ pub fn start_again_shortly() {
     }
     let Ok(exe) = std::env::current_exe() else { return };
     let program = launch_path(&exe);
-    let _ = std::process::Command::new("/bin/sh")
+    let mut cmd = std::process::Command::new("/bin/sh");
+    plain_env(&mut cmd);
+    let _ = cmd
         .arg("-c")
         .arg("sleep 2; exec \"$0\" \"$@\"")
         .arg(program)
@@ -280,6 +384,7 @@ pub async fn install_fuse() -> Result<(), String> {
         return Err(FUSE_MISSING.into());
     };
     let mut cmd = tokio::process::Command::new(pkexec);
+    plain_env_tokio(&mut cmd);
     cmd.args(&command).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     let status = tokio::time::timeout(Duration::from_secs(600), cmd.status()).await;
     match status {
@@ -354,6 +459,7 @@ pub async fn unmount(path: &Path) -> bool {
     }
     let Some(helper) = fuse_helper() else { return false };
     let mut cmd = tokio::process::Command::new(helper);
+    plain_env_tokio(&mut cmd);
     cmd.arg("-u").arg("-z").arg(path).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     let _ = tokio::time::timeout(Duration::from_secs(15), cmd.status()).await;
     !mounted(path)
@@ -825,6 +931,60 @@ mod tests {
 
     fn dirs(root: &Path) -> Dirs {
         Dirs { home: root.join("home"), config: root.join("home/.config"), data: root.join("home/.local/share") }
+    }
+
+    #[test]
+    fn what_an_appimage_adds_is_taken_back_out_for_other_programs() {
+        let m = "/tmp/.mount_SyncHoAbCdEf";
+        let v = |pairs: &[(&str, &str)]| -> Vec<(String, String)> { pairs.iter().map(|(k, v)| (k.to_string(), v.replace("{m}", m))).collect() };
+        let changes = outside_changes(
+            &v(&[
+                ("HOME", "/home/pat"),
+                ("LANG", "en_US.UTF-8"),
+                ("PATH", "{m}/usr/bin/:{m}/usr/sbin/:{m}/bin/:/usr/local/bin:/usr/bin:/bin"),
+                ("LD_LIBRARY_PATH", "{m}/usr/lib/:{m}/usr/lib/x86_64-linux-gnu/:{m}/lib/:"),
+                ("XDG_DATA_DIRS", "{m}/usr/share/:{m}/usr/share:/usr/share:/usr/local/share:/usr/share:/var/lib/flatpak/exports/share"),
+                ("GSETTINGS_SCHEMA_DIR", "{m}/usr/share/glib-2.0/schemas/:{m}//usr/share/glib-2.0/schemas"),
+                ("GIO_MODULE_DIR", "{m}//usr/lib/gio/modules"),
+                ("GTK_PATH", "{m}//usr/lib/gtk-3.0"),
+                ("GDK_PIXBUF_MODULE_FILE", "{m}//usr/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache"),
+                ("PYTHONHOME", "{m}/usr/"),
+                ("PYTHONPATH", "{m}/usr/share/pyshared/:"),
+                ("GTK_THEME", "Adwaita:light"),
+                ("APPDIR", "{m}"),
+                ("APPIMAGE", "/home/pat/Apps/SyncHopper.AppImage"),
+                ("ARGV0", "./SyncHopper.AppImage"),
+                ("OWD", "/home/pat"),
+                // Only looks alike: another folder whose name starts the same way.
+                ("OTHER", "/tmp/.mount_SyncHoAbCdEfgh/usr/lib"),
+            ]),
+            m,
+        );
+        let get = |name: &str| changes.iter().find(|(n, _)| n == name).map(|(_, v)| v.clone());
+        // What was there before the AppImage added to it is what is left.
+        assert_eq!(get("PATH"), Some(Some("/usr/local/bin:/usr/bin:/bin".to_string())));
+        assert_eq!(get("XDG_DATA_DIRS"), Some(Some("/usr/share:/usr/local/share:/usr/share:/var/lib/flatpak/exports/share".to_string())));
+        // What the AppImage made from nothing goes away altogether.
+        for gone in ["LD_LIBRARY_PATH", "GSETTINGS_SCHEMA_DIR", "GIO_MODULE_DIR", "GTK_PATH", "GDK_PIXBUF_MODULE_FILE", "PYTHONHOME", "PYTHONPATH", "GTK_THEME", "APPDIR", "APPIMAGE", "ARGV0", "OWD"] {
+            assert_eq!(get(gone), Some(None), "{gone}");
+        }
+        // Everything else is left exactly as it is.
+        for kept in ["HOME", "LANG", "OTHER"] {
+            assert_eq!(get(kept), None, "{kept}");
+        }
+        assert!(changes.iter().all(|(_, v)| v.as_deref().is_none_or(|v| !v.contains(m))));
+
+        // With no list of data folders before, none is left behind: the usual ones apply again.
+        let alone = outside_changes(&v(&[("XDG_DATA_DIRS", "{m}/usr/share/:{m}/usr/share:/usr/share:")]), m);
+        assert_eq!(alone, vec![("XDG_DATA_DIRS".to_string(), None)]);
+        // Nothing is touched without a real folder to go by.
+        assert!(outside_changes(&v(&[("PATH", "/usr/bin"), ("APPDIR", "")]), "").is_empty());
+        assert!(outside_changes(&v(&[("PATH", "/usr/bin")]), "/").is_empty());
+        // And in tests, where the desktop is never touched, commands are left alone.
+        let mut cmd = std::process::Command::new("true");
+        plain_env(&mut cmd);
+        assert_eq!(cmd.get_envs().count(), 0);
+        assert!(!open_outside("https://example.com"));
     }
 
     #[test]
