@@ -10,6 +10,7 @@ pub mod core;
 pub mod engine;
 pub mod filen;
 pub mod folders;
+pub mod linux;
 pub mod mount;
 pub mod nextcloud;
 pub mod newfolders;
@@ -132,6 +133,8 @@ fn setup_notification_actions(handle: &AppHandle) {
 
 struct Tray {
     pause_item: Mutex<Option<MenuItem<tauri::Wry>>>,
+    /// Linux only: the line at the top of the tray menu that says how things stand.
+    status_item: Mutex<Option<MenuItem<tauri::Wry>>>,
 }
 
 // ----- updates to SyncHopper itself ------------------------------------
@@ -477,6 +480,13 @@ async fn accept_terms(hub: Ctx<'_>) -> Result<(), String> {
 }
 
 /// Closes SyncHopper, as Quit in the tray menu does.
+/// Linux: takes SyncHopper's launcher, bookmarks, right-click entries and
+/// start at sign-in entry off this computer.
+#[tauri::command]
+fn remove_from_computer(hub: Ctx<'_>) -> Result<String, String> {
+    hub.remove_from_computer().map(str::to_string)
+}
+
 #[tauri::command]
 fn quit_app(hub: Ctx<'_>, handle: AppHandle) {
     quit_now(hub.inner(), &handle);
@@ -707,6 +717,7 @@ fn open_target(hub: Ctx<'_>, handle: AppHandle, kind: String, account: Option<St
             }
             opener.open_path(path.to_string_lossy(), None::<&str>)
         }
+        "drive" if cfg!(target_os = "linux") => opener.open_path(hub.app(account.as_deref().unwrap_or_default())?.drive.view().path, None::<&str>),
         "drive" => opener.open_path(format!("{}:\\", settings()?.drive_letter), None::<&str>),
         "base_folder" => {
             let base = settings()?.base_folder.trim().to_string();
@@ -749,8 +760,17 @@ fn build_tray(handle: &AppHandle) -> tauri::Result<()> {
     let quit = MenuItem::with_id(handle, "quit", "Quit SyncHopper", true, None::<&str>)?;
     let sep1 = PredefinedMenuItem::separator(handle)?;
     let sep2 = PredefinedMenuItem::separator(handle)?;
-    let menu = Menu::with_items(handle, &[&open, &sep1, &sync, &pause, &upload, &sep2, &quit])?;
-    handle.manage(Tray { pause_item: Mutex::new(Some(pause)) });
+    // A Linux tray icon has no tooltip, so there the menu starts with a line
+    // that says how things stand.
+    let status = if cfg!(target_os = "linux") { Some(MenuItem::with_id(handle, "status", "SyncHopper", false, None::<&str>)?) } else { None };
+    let menu = match &status {
+        Some(status) => {
+            let sep0 = PredefinedMenuItem::separator(handle)?;
+            Menu::with_items(handle, &[status, &sep0, &open, &sep1, &sync, &pause, &upload, &sep2, &quit])?
+        }
+        None => Menu::with_items(handle, &[&open, &sep1, &sync, &pause, &upload, &sep2, &quit])?,
+    };
+    handle.manage(Tray { pause_item: Mutex::new(Some(pause)), status_item: Mutex::new(status) });
 
     let mut builder = TrayIconBuilder::with_id("main")
         .tooltip("SyncHopper")
@@ -791,8 +811,18 @@ fn build_tray(handle: &AppHandle) -> tauri::Result<()> {
 async fn state_pump(handle: AppHandle, hub: Arc<Hub>, dirty: Arc<AtomicBool>) {
     let mut last_tip = String::new();
     let mut last_paused = None;
+    let mut tray_looked: Option<std::time::Instant> = None;
     loop {
         tokio::time::sleep(Duration::from_millis(250)).await;
+        // Linux: whether this desktop shows tray icons can change while
+        // SyncHopper runs, for example when an extension is turned on.
+        if cfg!(target_os = "linux") && tray_looked.map(|t| t.elapsed() >= Duration::from_secs(30)).unwrap_or(true) {
+            tray_looked = Some(std::time::Instant::now());
+            let before = linux::has_tray();
+            if linux::refresh_tray().await != before {
+                dirty.store(true, Ordering::SeqCst);
+            }
+        }
         if !dirty.swap(false, Ordering::SeqCst) {
             continue;
         }
@@ -801,6 +831,11 @@ async fn state_pump(handle: AppHandle, hub: Arc<Hub>, dirty: Arc<AtomicBool>) {
         if tip != last_tip {
             if let Some(tray) = handle.tray_by_id("main") {
                 let _ = tray.set_tooltip(Some(tip.as_str()));
+            }
+            if let Some(tray) = handle.try_state::<Tray>() {
+                if let Some(item) = tray.status_item.lock().unwrap().as_ref() {
+                    let _ = item.set_text(tip.as_str());
+                }
             }
             last_tip = tip;
         }
@@ -838,6 +873,27 @@ fn test_remote() -> Option<String> {
 }
 
 pub fn run() {
+    // Linux only: see linux.rs. Neither does anything on Windows or a Mac.
+    linux::enable();
+    if cfg!(target_os = "linux")
+        && linux::graphics_workaround_needed(std::path::Path::new("/proc/driver/nvidia/version").exists(), std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_some())
+    {
+        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    }
+    if cfg!(target_os = "linux") {
+        // A copy started while an earlier one is still closing cannot hand
+        // its work over, and the part that does the hand-over then stops the
+        // program with an error. Step aside quietly instead, and come back a
+        // moment later, when the earlier copy has gone.
+        let usual = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if info.to_string().contains("failed to forward arguments to the running instance") {
+                linux::start_again_shortly();
+                std::process::exit(0);
+            }
+            usual(info);
+        }));
+    }
     let context = tauri::generate_context!();
     let pubkey = update_pubkey(context.config());
     let can_update = pubkey.is_some();
@@ -883,6 +939,14 @@ pub fn run() {
             handle.manage(hub.clone());
             setup_notification_actions(&handle);
             build_tray(&handle)?;
+            if cfg!(target_os = "linux") {
+                // An AppImage has no installer, so it puts itself in the apps menu.
+                if let (Some(dirs), linux::Install::AppImage(file)) = (linux::Dirs::real(), linux::install_kind()) {
+                    if let Err(e) = linux::register_launcher(&dirs, &file) {
+                        hub.shared.log(&format!("Could not add SyncHopper to the apps menu: {e}"));
+                    }
+                }
+            }
 
             let args: Vec<String> = std::env::args().collect();
             let minimized = args.iter().any(|a| a == "--minimized");
@@ -913,10 +977,14 @@ pub fn run() {
                 let g = hub.shared.general();
                 if !g.tray_hint_shown && g.notify_level != "none" {
                     hub.shared.change(|s| s.general.tray_hint_shown = true);
-                    hub.shared.host.notify(
-                        "SyncHopper is still running",
-                        "It keeps syncing from the tray, next to the clock. Right-click its icon to quit.",
-                    );
+                    let body = if !cfg!(target_os = "linux") {
+                        "It keeps syncing from the tray, next to the clock. Right-click its icon to quit."
+                    } else if linux::has_tray() {
+                        "It keeps syncing from the tray. Click its icon there to open it or quit."
+                    } else {
+                        "It keeps syncing in the background. Open it again from your apps menu. Quit is in General settings."
+                    };
+                    hub.shared.host.notify("SyncHopper is still running", body);
                 }
             }
             WindowEvent::DragDrop(DragDropEvent::Enter { .. }) => {
@@ -933,6 +1001,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_state,
+            remove_from_computer,
             retry_engine,
             add_account,
             reconnect,

@@ -1,0 +1,82 @@
+name: Linux test build
+
+# Builds SyncHopper for Linux and puts it on GitHub as a pre-release that is
+# plainly marked as a test build. It runs only when a tag starting with
+# "linux-test-" is pushed, for example linux-test-1.
+#
+# It has nothing to do with the real releases. Those come from version tags
+# through release.yml, and this file never touches them: "Latest" stays what
+# it was, and no installed copy of SyncHopper is told about this build.
+#
+# The build is not signed for updates, so it does not update itself, and it
+# gets its sync engine straight from rclone.org.
+
+on:
+  push:
+    tags: ["linux-test-*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Linux packages
+    # The oldest Ubuntu GitHub offers, so the build runs on older systems too.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: linux-test
+
+      - name: Install the Linux build libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev patchelf libfuse2 file rpm
+
+      - name: Build the AppImage, the .deb and the .rpm
+        run: |
+          npm ci
+          npx tauri build --bundles appimage,deb,rpm
+
+      - name: Name the files so nobody takes them for a release
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir out
+          cp src-tauri/target/release/bundle/appimage/*.AppImage "out/SyncHopper-${GITHUB_REF_NAME}.AppImage"
+          cp src-tauri/target/release/bundle/deb/*.deb "out/SyncHopper-${GITHUB_REF_NAME}.deb"
+          cp src-tauri/target/release/bundle/rpm/*.rpm "out/SyncHopper-${GITHUB_REF_NAME}.rpm"
+          ls -la out
+
+      - name: Publish as a pre-release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cat > notes.md <<'NOTES'
+          This is a test build of SyncHopper for Linux. It is not a release, and it does not update itself.
+
+          Pick the one for your system:
+
+          - **AppImage**: runs on most Linux systems. Make the file executable, then open it.
+          - **.deb**: Ubuntu, Debian, Linux Mint and their relatives.
+          - **.rpm**: Fedora, openSUSE and their relatives.
+
+          It is for 64-bit Intel and AMD computers.
+
+          Please tell us what works and what doesn't, along with your Linux system and desktop, at https://github.com/covertwogames/SyncHopper/issues
+
+          The Windows version is not affected by this build.
+          NOTES
+          gh release create "$GITHUB_REF_NAME" out/* --prerelease --latest=false --title "SyncHopper for Linux: test build (${GITHUB_REF_NAME})" --notes-file notes.md

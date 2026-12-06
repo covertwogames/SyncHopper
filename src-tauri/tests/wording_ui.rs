@@ -41,8 +41,12 @@ fn the_wording_file_loads_before_the_screens() {
 fn every_whole_line_in_the_table_is_still_on_a_screen() {
     let js = ui("wording.js");
     let app = ui("app.js");
+    let html = ui("index.html");
     for [windows, mac, linux] in table(&js, "LINES") {
-        assert!(app.contains(&format!("osText(\"{windows}\")")), "app.js no longer has this line, marked with osText(): {windows}");
+        // Either marked in app.js, or written straight into index.html,
+        // where wording.js swaps it when the page loads.
+        let on_a_screen = app.contains(&format!("osText(\"{windows}\")")) || html.contains(&format!(">{windows}<"));
+        assert!(on_a_screen, "no screen has this line any more: {windows}");
         for text in [&mac, &linux] {
             assert!(!text.contains("Windows") && !text.contains("PC"), "{text}");
         }

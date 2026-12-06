@@ -375,6 +375,8 @@ input[type="checkbox"]:disabled:checked, input[type="checkbox"]:disabled:checked
 .status-text .sub { font-size: 12px; line-height: 16px; color: var(--muted); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 /* A folder's note is shown whole. Only a Mac or Linux has these notes. */
 .status-text .sub.noted { -webkit-line-clamp: 6; }
+/* A setting whose button goes under its text, used where the button's words are long. */
+.setting.stacked { flex-direction: column; align-items: flex-start; gap: 10px; }
 .status-text .link { font-size: 12px; line-height: 16px; }
 
 .bar { height: 3px; border-radius: 2px; background: var(--track); overflow: hidden; }

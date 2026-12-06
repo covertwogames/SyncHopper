@@ -1,0 +1,15 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "targets": ["appimage", "deb", "rpm"],
+    "category": "Utility",
+    "linux": {
+      "deb": {
+        "depends": ["fuse3"]
+      },
+      "rpm": {
+        "depends": ["fuse3"]
+      }
+    }
+  }
+}

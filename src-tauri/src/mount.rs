@@ -18,6 +18,8 @@ pub struct DriveView {
     pub letter: String,
     pub message: String,
     pub free_letters: Vec<String>,
+    /// On Linux, the folder the drive shows up as. Empty on Windows.
+    pub path: String,
 }
 
 #[derive(Default)]
@@ -51,11 +53,12 @@ impl Drive {
         }
         DriveView {
             enabled: s.feature_drive,
-            supported: cfg!(windows),
+            supported: cfg!(windows) || (cfg!(target_os = "linux") && crate::linux::enabled()),
             state: inner.state.clone(),
             letter: s.drive_letter.clone(),
             message: inner.message.clone(),
             free_letters: letters,
+            path: self.linux_path(),
         }
     }
 
@@ -79,6 +82,11 @@ impl Drive {
         };
         if let Some(c) = cancel {
             c.cancel();
+            // On Linux a stopped drive's folder has to be let go as well.
+            if cfg!(target_os = "linux") {
+                let folder = self.inner.lock().unwrap().letter.clone();
+                Self::release_linux(&folder);
+            }
         }
         self.core.host.state_changed();
     }
@@ -95,6 +103,9 @@ impl Drive {
         let s = self.core.settings();
         if !s.feature_drive || !s.setup_complete {
             return self.stop();
+        }
+        if cfg!(target_os = "linux") {
+            return self.apply_linux().await;
         }
         if !cfg!(windows) {
             return self.set("error", "The network drive is only available on Windows.");
@@ -217,6 +228,9 @@ impl Drive {
 
     /// Installs the driver the drive needs, then connects.
     pub async fn install_driver(self: &Arc<Self>) {
+        if cfg!(target_os = "linux") {
+            return self.install_fuse_linux().await;
+        }
         {
             let inner = self.inner.lock().unwrap();
             if inner.state == "installing" {
@@ -237,3 +251,8 @@ impl Drive {
         }
     }
 }
+
+// The Linux drive is in a file of its own, so the Windows drive above stays
+// exactly as it was.
+#[path = "mount_linux.rs"]
+mod linux_drive;

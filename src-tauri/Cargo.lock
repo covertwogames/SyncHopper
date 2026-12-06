@@ -4215,6 +4215,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "winapi-util",
+ "zbus 5.19.0",
  "zip 2.6.1",
 ]
 

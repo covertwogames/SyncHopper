@@ -51,6 +51,9 @@ async fn powershell(script: &str) -> Option<String> {
 
 /// Some(true) when the PC is running on battery. None when that cannot be told.
 pub async fn on_battery() -> Option<bool> {
+    if cfg!(target_os = "linux") {
+        return crate::linux::on_battery();
+    }
     let out = powershell(
         "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SystemInformation]::PowerStatus.PowerLineStatus",
     )
@@ -64,6 +67,9 @@ pub async fn on_battery() -> Option<bool> {
 
 /// Some(true) when Windows marks the current connection as metered.
 pub async fn metered() -> Option<bool> {
+    if cfg!(target_os = "linux") {
+        return crate::linux::metered().await;
+    }
     let out = powershell(
         "[void][Windows.Networking.Connectivity.NetworkInformation,Windows,ContentType=WindowsRuntime]; $p=[Windows.Networking.Connectivity.NetworkInformation]::GetInternetConnectionProfile(); if($p){$p.GetConnectionCost().NetworkCostType}",
     )
@@ -276,6 +282,12 @@ async fn refresh_explorer() {
 /// for cloud storage providers, for the current user only.
 pub async fn set_sidebar(slot: usize, name: &str, target: Option<&Path>, icon: &str) -> Result<(), String> {
     if !cfg!(windows) {
+        // On Linux the entry is a bookmark in the file manager.
+        if crate::linux::enabled() {
+            if let Some(dirs) = crate::linux::Dirs::real() {
+                return crate::linux::set_bookmark(&dirs, slot, name, target);
+            }
+        }
         return Ok(());
     }
     let Some(clsid) = SIDEBAR_CLSIDS.get(slot).copied() else {
@@ -442,7 +454,8 @@ pub fn protect(data: &[u8]) -> Option<Vec<u8>> {
     }
     #[cfg(not(windows))]
     {
-        Some(data.to_vec())
+        // On Linux the key is in the desktop's keyring, when there is one.
+        crate::linux::protect(data)
     }
 }
 
@@ -455,7 +468,7 @@ pub fn unprotect(data: &[u8]) -> Option<Vec<u8>> {
     }
     #[cfg(not(windows))]
     {
-        Some(data.to_vec())
+        crate::linux::unprotect(data)
     }
 }
 

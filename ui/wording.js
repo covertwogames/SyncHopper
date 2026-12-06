@@ -37,6 +37,8 @@
       "This Mac blocked SyncHopper's sync engine, so nothing can sync right now.",
       "This computer would not run SyncHopper's sync engine, so nothing can sync right now.",
     ],
+    ["Open in the tray when you sign in.", "Open in the menu bar when you log in.", "Open in the background when you sign in."],
+    ["SyncHopper in the right-click menu", "SyncHopper in Finder's Quick Actions", "SyncHopper in the right-click menu"],
     [
       "This PC blocked SyncHopper's sync engine.",
       "This Mac blocked SyncHopper's sync engine.",
@@ -47,6 +49,8 @@
   // Words and phrases swapped inside any text given to osText. Each row: Windows,
   // Mac, Linux. Longer phrases come before the shorter ones they contain.
   var WORDS = [
+    ["Start with Windows and the right-click menu", "Open at login and Quick Actions", "Start when you sign in and the right-click menu"],
+    ["Open quietly in the tray when you sign in", "Open quietly in the menu bar when you log in", "Open quietly in the background when you sign in"],
     ["The PC folder", "The folder on this Mac", "The folder on this computer"],
     ["This PC", "This Mac", "This computer"],
     ["this PC", "this Mac", "this computer"],
@@ -64,9 +68,25 @@
     for (var i = 0; i < LINES.length; i++) {
       if (LINES[i][0] === text) return LINES[i][column];
     }
-    var out = text;
-    for (var j = 0; j < WORDS.length; j++) {
-      if (out.indexOf(WORDS[j][0]) !== -1) out = out.split(WORDS[j][0]).join(WORDS[j][column]);
+    // One pass from left to right, so words that were swapped in are never
+    // looked at again.
+    var out = "";
+    var i = 0;
+    while (i < text.length) {
+      var hit = -1;
+      for (var j = 0; j < WORDS.length; j++) {
+        if (text.startsWith(WORDS[j][0], i)) {
+          hit = j;
+          break;
+        }
+      }
+      if (hit === -1) {
+        out += text.charAt(i);
+        i += 1;
+      } else {
+        out += WORDS[hit][column];
+        i += WORDS[hit][0].length;
+      }
     }
     return out;
   }

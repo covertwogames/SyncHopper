@@ -28,6 +28,11 @@
   const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
 
   let RAW = null; // latest state from the app: general things and every account
+
+  // Linux does a few things its own way. The app says which system this is,
+  // and on Linux what it found on this desktop.
+  const LINUX = () => !!RAW && RAW.os === "linux";
+  const DESK = () => (RAW && RAW.desktop) || {};
   let S = null; // RAW with the shown account's part laid over it
   let cur = null; // id of the account being shown
   let view = "loading";
@@ -959,18 +964,23 @@
     $("#drive-section").hidden = !d.enabled;
     if (!d.enabled) return;
     // tone, icon, status, what it means, button, what the button does
+    const linux = LINUX();
     const m = {
       off: ["quiet", "off", "Not connected", "The drive is turned on but not connected yet.", "Connect", "retry"],
-      needs_driver: ["warn", "warn", "Driver needed", d.message || "The drive needs a small driver called WinFsp.", "Install driver", "install"],
-      installing: ["busy", "sync", "Installing driver", "Windows may ask for permission. This can take a minute.", "", ""],
-      starting: ["busy", "sync", "Connecting", "Setting up drive " + d.letter + ":", "", ""],
-      connected: ["ok", "ok", "Connected", osText("Your whole account, without keeping the files on this PC"), "Open", "open"],
+      needs_driver: linux
+        ? ["warn", "warn", "FUSE needed", d.message || "The drive needs a small system add-on called FUSE. If it is not installed yet, SyncHopper installs it now and Linux asks for your password.", "Install FUSE", "install"]
+        : ["warn", "warn", "Driver needed", d.message || "The drive needs a small driver called WinFsp.", "Install driver", "install"],
+      installing: linux
+        ? ["busy", "sync", "Installing FUSE", "Linux asks for your password. This can take a minute.", "", ""]
+        : ["busy", "sync", "Installing driver", "Windows may ask for permission. This can take a minute.", "", ""],
+      starting: ["busy", "sync", "Connecting", linux ? "Setting up the drive" : "Setting up drive " + d.letter + ":", "", ""],
+      connected: ["ok", "ok", "Connected", osText("Your whole account, without keeping the files on this PC") + (linux ? ". In your home folder, under SyncHopper Drives." : ""), "Open", "open"],
       error: ["warn", "warn", "Not connected", d.message || "The drive could not connect.", "Try again", "retry"],
     }[d.state] || ["quiet", "off", d.state, "", "", ""];
     const html =
       '<div class="frow">' +
       icon("drive") +
-      '<div class="frow-main"><span class="name">' + esc(C()) + " drive (" + esc(d.letter) + ':)</span><span class="desc">' + esc(m[3]) + "</span></div>" +
+      '<div class="frow-main"><span class="name">' + esc(C()) + (linux ? " drive" : " drive (" + esc(d.letter) + ":)") + '</span><span class="desc">' + esc(m[3]) + "</span></div>" +
       '<div class="frow-status">' +
       statusHtml({
         tone: m[0],
@@ -978,7 +988,7 @@
         label: m[2],
         sub: "",
         bar: null,
-        extra: d.state === "needs_driver" ? '<button type="button" class="link" data-drive="page">Download the driver yourself</button>' : "",
+        extra: d.state === "needs_driver" && !linux ? '<button type="button" class="link" data-drive="page">Download the driver yourself</button>' : "",
       }) +
       "</div>" +
       (m[4] ? '<button type="button" class="btn main" data-drive="' + m[5] + '">' + esc(m[4]) + "</button>" : '<span class="gap-main"></span>') +
@@ -1614,9 +1624,9 @@
       if (el.type === "checkbox") el.checked = !!value;
       else el.value = String(value);
     });
-    $("#st-letter-row").hidden = !s.feature_drive;
-    $("#st-drive").disabled = !S.windows && !s.feature_drive;
-    setText($("#st-drive-note"), S.windows ? osText("Browse your whole account as a drive letter. Turning this on installs a small driver.") : "Only available on Windows.");
+    $("#st-letter-row").hidden = !s.feature_drive || LINUX();
+    $("#st-drive").disabled = !(S.windows || LINUX()) && !s.feature_drive;
+    setText($("#st-drive-note"), S.windows ? osText("Browse your whole account as a drive letter. Turning this on installs a small driver.") : LINUX() ? "Browse your whole account as a drive in your file manager. Files stay online until you open them." : "Only available on Windows.");
     // Wording that names the account or its service.
     const c = C();
     const p = providerOf(S.provider);
@@ -1633,7 +1643,7 @@
     setText($("#st-disconnect-note"), osText("Removes this account from SyncHopper. Files stay on this PC and in ") + c + ".");
     setText($("#st-drive-label"), c + " drive");
     setText($("#st-sidebar-label"), S.name + osText(" in File Explorer's sidebar"));
-    setText($("#st-sidebar-note"), S.windows ? "Adds " + S.name + " next to OneDrive and This PC. It opens the folder this account's synced folders are in." : "Only available on Windows.");
+    setText($("#st-sidebar-note"), S.windows ? "Adds " + S.name + " next to OneDrive and This PC. It opens the folder this account's synced folders are in." : LINUX() ? "Adds " + S.name + " as a bookmark. It opens the folder this account's synced folders are in." : "Only available on Windows.");
     setText($("#st-base"), s.base_folder || "Not chosen yet");
     $("#st-base").title = s.base_folder || "";
     $("#st-base-open").disabled = !s.base_folder;
@@ -1648,12 +1658,21 @@
     setText($("#st-limit-label"), "Limit requests to " + c);
     setText($("#st-limit-note"), "Limits syncs, uploads and the drive to " + p.request_limit + " requests per second each, the rate " + c + " recommends. Turn this on if " + c + " says SyncHopper is sending too many requests. Big syncs may be a little slower, and the drive reconnects when you change this.");
     const ready = readyAccounts();
+    const managers = DESK().file_managers || [];
+    const unknownManager = LINUX() && !managers.length;
     setText(
       $("#st-menu-note"),
-      ready.length === 1
-        ? "Adds Send to " + ready[0].cloud + " and Sync folder to " + ready[0].cloud + osText(" to File Explorer's right-click menu.")
-        : osText("Adds Send to and Sync folder to to File Explorer's right-click menu. SyncHopper then asks which account.")
+      unknownManager
+        ? "SyncHopper doesn't know this computer's file manager, so it can't add to its right-click menu."
+        : (ready.length === 1
+            ? "Adds Send to " + ready[0].cloud + " and Sync folder to " + ready[0].cloud + osText(" to File Explorer's right-click menu.")
+            : osText("Adds Send to and Sync folder to to File Explorer's right-click menu. SyncHopper then asks which account.")) +
+            (LINUX() && managers.includes("nautilus") ? " In GNOME Files, look under Scripts." : "")
     );
+    $("#st-menu").disabled = unknownManager && !$("#st-menu").checked;
+    // Linux only: quitting on a desktop with no tray, and taking SyncHopper off this computer.
+    $("#ge-quit-row").hidden = !(LINUX() && DESK().tray === false);
+    $("#ge-linux").hidden = !LINUX() || !RAW.desktop;
     $("#ge-limit-note").hidden = ready.length < 2;
     // Accounts with a service that cannot say which version is newer.
     const twice = Array.from(new Set(ready.filter((a) => providerOf(a.provider).sizes_only).map((a) => providerOf(a.provider).name)));
@@ -1669,14 +1688,14 @@
         if (pair[1] > 0) input.value = String(pair[1]);
       }
     });
-    $("#st-sidebar").disabled = !S.windows && !s.feature_sidebar;
+    $("#st-sidebar").disabled = !(S.windows || LINUX()) && !s.feature_sidebar;
     $("#st-auto").disabled = !s.feature_sync;
     const up = S.update || {};
     let appNote = "You have SyncHopper " + S.version + ".";
     if (!up.enabled) appNote += osText(" This copy was built on this PC, so it can't update itself. Install the release version to get updates.");
     else if (up.status === "checking") appNote += " Checking for updates.";
     else if (up.status === "current") appNote += " It's the newest version.";
-    else if (up.status === "available") appNote += " Version " + up.version + " is available. Install it from the main window.";
+    else if (up.status === "available") appNote += " Version " + up.version + " is available. Install it from the main window." + (LINUX() && DESK().install === "package" ? " Linux asks for your password to install the update." : "");
     else if (up.status === "error") appNote += " " + (up.message || "");
     setText($("#ad-app-note"), appNote);
     $("#ad-app-update").disabled = !up.enabled;
@@ -1708,7 +1727,9 @@
     if (key === "feature_drive" && value === true) {
       const ok = await confirmDialog(
         "Turn on the " + C() + " drive?",
-        "The drive shows your whole " + C() + " account as a drive letter without keeping the files on this PC. It needs a small free driver called WinFsp. If it is not installed yet, SyncHopper installs it now and Windows asks for permission.",
+        LINUX()
+          ? "The drive shows your whole " + C() + " account as a drive in your file manager without keeping the files on this computer. It needs a small system add-on called FUSE. If it is not installed yet, SyncHopper installs it now and Linux asks for your password."
+          : "The drive shows your whole " + C() + " account as a drive letter without keeping the files on this PC. It needs a small free driver called WinFsp. If it is not installed yet, SyncHopper installs it now and Windows asks for permission.",
         "Turn on"
       );
       if (!ok) {
@@ -1750,7 +1771,7 @@
     const last = readyAccounts().length === 1;
     const name = S.name;
     const cloud = C();
-    const drive = S.drive && S.drive.enabled ? " Its network drive (" + S.drive.letter + ":) goes away." : "";
+    const drive = S.drive && S.drive.enabled ? (LINUX() ? " Its drive goes away." : " Its network drive (" + S.drive.letter + ":) goes away.") : "";
     const ok = await confirmDialog(
       "Remove " + name + " from SyncHopper?",
       osText("SyncHopper stops syncing this account and forgets its sign-in and its folder list. Nothing is deleted: your files stay on this PC and in ") + cloud + "." + drive + (last ? " It is your only account, so setup starts over next." : ""),
@@ -1826,7 +1847,7 @@
   function keysKept(c, reconnecting) {
     return (
       osText("SyncHopper keeps only the keys that unlock your files, saved on this PC") +
-      (RAW.lock_signins ? " and locked so that only your Windows account can read them." : ".") +
+      (RAW.lock_signins ? (LINUX() ? " and locked with a key in your desktop's keyring." : " and locked so that only your Windows account can read them.") : ".") +
       (reconnecting ? "" : " If you change your " + c + " password, choose Reconnect in this account's settings.")
     );
   }
@@ -2014,6 +2035,22 @@
     if (fresh) onState(fresh);
   });
   $("#tm-quit").addEventListener("click", () => run("quit_app"));
+  $("#ge-quit").addEventListener("click", () => run("quit_app"));
+  $("#ge-remove").addEventListener("click", async () => {
+    const ok = await confirmDialog(
+      "Remove SyncHopper from this computer?",
+      "Takes out the app launcher, the start at sign-in entry, the sidebar bookmarks and the right-click entries. Your synced folders and your files stay where they are.",
+      "Remove"
+    );
+    if (!ok) return;
+    const how = await run("remove_from_computer");
+    if (how === undefined) return;
+    openModal({
+      title: "SyncHopper is removed",
+      body: "<p>" + (how === "package" ? "Done. You can uninstall SyncHopper now." : "Done. You can delete the SyncHopper file now.") + "</p>",
+      buttons: [{ label: "Close", kind: "primary" }],
+    });
+  });
 
   $("#ad-check").addEventListener("click", async () => {
     const before = S.update ? S.update.status : "";
@@ -2245,7 +2282,11 @@
         (p.sign_in === "keys"
           ? keysKept(c, false)
           : (browser ? "What " + c + " gives SyncHopper to sign in with" : "The sign-in") +
-            osText(" is saved on this PC only, ") + (RAW.lock_signins ? "locked so that only your Windows account can read it." : "scrambled the way rclone stores it.") +
+            (LINUX()
+              ? RAW.lock_signins
+                ? " is saved on this computer only, locked with a key in your desktop's keyring."
+                : " is saved on this computer only. No keyring is running, so it is scrambled the way rclone stores it, not locked."
+              : osText(" is saved on this PC only, ") + (RAW.lock_signins ? "locked so that only your Windows account can read it." : "scrambled the way rclone stores it.")) +
             (p.sign_in === "password" ? " You can cancel the app password any time on the same " + c + " page." : "") +
             (p.sign_in === "token" ? " You can delete the token any time in " + c + "'s settings." : "")) +
         "</p>" +
@@ -2281,8 +2322,8 @@
         "<header><h1>Choose what to turn on</h1><p class=\"muted\">Every one of these can be changed later in settings.</p></header>" +
         '<div class="panel">' +
         '<div class="check"><input id="wz-sync" type="checkbox"' + (wiz.sync ? " checked" : "") + '><label for="wz-sync"><span>Synced folders</span><span class="small muted">Keep chosen ' + c + osText(" folders on this PC. Changes on either side are copied to the other.</span></label></div>") +
-        '<div class="check"><input id="wz-drive" type="checkbox"' + (wiz.drive ? " checked" : "") + (S.windows ? "" : " disabled") + '><label for="wz-drive"><span>' + c + ' drive</span><span class="small muted">' +
-        (S.windows ? "Browse your whole account as a drive letter without keeping the files on this PC. Installs a small driver called WinFsp, and Windows asks for permission." : osText("Browse your whole account as a drive letter. Only available on Windows.")) +
+        '<div class="check"><input id="wz-drive" type="checkbox"' + (wiz.drive ? " checked" : "") + (S.windows || LINUX() ? "" : " disabled") + '><label for="wz-drive"><span>' + c + ' drive</span><span class="small muted">' +
+        (S.windows ? "Browse your whole account as a drive letter without keeping the files on this PC. Installs a small driver called WinFsp, and Windows asks for permission." : LINUX() ? "Browse your whole account as a drive in your file manager without keeping the files on this computer." : osText("Browse your whole account as a drive letter. Only available on Windows.")) +
         "</span></label></div>" +
         (wiz.first ? '<div class="check"><input id="wz-auto" type="checkbox"' + (wiz.auto ? " checked" : "") + osText('><label for="wz-auto"><span>Start with Windows</span><span class="small muted">Open quietly in the tray when you sign in, so syncing is always on.</span></label></div>') : "") +
         "</div>" +
@@ -2373,7 +2414,7 @@
         (wiz.sync ? "<dt>Kept in</dt><dd>" + esc(wiz.base) + "</dd>" : "") +
         "</dl>" +
         planHtml +
-        (wiz.drive && S.drive.state !== "connected" ? '<p class="small muted">The ' + c + " drive needs the WinFsp driver. If it is not installed yet, Windows asks for permission to install it right after this step.</p>" : "") +
+        (wiz.drive && S.drive.state !== "connected" && !LINUX() ? '<p class="small muted">The ' + c + " drive needs the WinFsp driver. If it is not installed yet, Windows asks for permission to install it right after this step.</p>" : "") +
         "<p>" + statusLine("ok", "ok", osText("No files will be deleted on this PC or in ") + C() + ".") + "</p>";
     }
   }

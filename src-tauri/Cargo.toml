@@ -46,6 +46,10 @@ crypto_secretbox = { version = "0.1", default-features = false, features = ["all
 [target.'cfg(windows)'.dependencies]
 winapi-util = "0.1"
 
+# Talking to a Linux desktop: the tray, the keyring and the network.
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = "5"
+
 [dev-dependencies]
 tempfile = "3"
 

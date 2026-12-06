@@ -510,11 +510,28 @@ impl Commons {
 
     // ----- the right-click menu -----------------------------------------
 
+    /// The Linux version: an entry in each file manager that is installed.
+    fn apply_menu_linux(&self, exe: &Path) -> Result<(), String> {
+        if !crate::linux::enabled() {
+            return Ok(());
+        }
+        let Some(dirs) = crate::linux::Dirs::real() else { return Ok(()) };
+        let ready: Vec<Account> = self.shared.accounts().into_iter().filter(|a| a.setup_complete).collect();
+        let wanted = !ready.is_empty() && self.shared.general().feature_context_menu;
+        let add_folder = wanted && ready.iter().any(|a| a.feature_sync);
+        let labels = menu_labels(&ready);
+        let entries = crate::linux::MenuEntries { send: wanted.then(|| labels.send.clone()), add_folder: add_folder.then(|| labels.add_folder.clone()) };
+        crate::linux::set_menus(&dirs, &crate::linux::launch_path(exe), &entries, &crate::linux::installed_file_managers())
+    }
+
     /// Puts File Explorer's right-click entries in line with the settings.
     /// On Windows 11 with a signed release the entry is in the main menu;
     /// otherwise the classic entries are used.
     pub async fn apply_menu(&self) -> Result<(), String> {
         let Some(exe) = self.shared.host.exe_path() else { return Ok(()) };
+        if cfg!(target_os = "linux") {
+            return self.apply_menu_linux(&exe);
+        }
         if !cfg!(windows) || self.shared.test_mode {
             return Ok(());
         }
@@ -549,7 +566,7 @@ impl Commons {
     /// can read it back. The screens say how sign-ins are kept from this.
     pub fn can_lock(&self) -> bool {
         const PROBE: &[u8] = b"synchopper";
-        cfg!(windows) && platform::protect(PROBE).and_then(|locked| platform::unprotect(&locked)).as_deref() == Some(PROBE)
+        (cfg!(windows) || crate::linux::keyring_ready()) && platform::protect(PROBE).and_then(|locked| platform::unprotect(&locked)).as_deref() == Some(PROBE)
     }
 
     /// The key the saved sign-ins are locked with, read from its file.
@@ -784,6 +801,8 @@ impl App {
             "name": self.core.label(),
             "version": env!("CARGO_PKG_VERSION"),
             "windows": cfg!(windows),
+            "os": crate::wording::OS.id(),
+            "desktop": crate::linux::desktop_view(),
             "test_mode": self.core.test_mode,
             "setup_complete": s.setup_complete,
             "account": { "email": s.account_email, "used": about.as_ref().and_then(|a| a.used), "total": about.as_ref().and_then(|a| a.total) },
@@ -1938,6 +1957,8 @@ impl Hub {
         json!({
             "version": env!("CARGO_PKG_VERSION"),
             "windows": cfg!(windows),
+            "os": crate::wording::OS.id(),
+            "desktop": crate::linux::desktop_view(),
             "test_mode": self.shared.test_mode,
             "engine": self.shared.engine_info(),
             "engine_channel": self.commons.has_engine_channel(),
@@ -1966,6 +1987,32 @@ impl Hub {
             }
         }
         "SyncHopper: up to date".into()
+    }
+
+    /// Linux: takes out everything SyncHopper added to this desktop, and turns
+    /// off the settings behind those things so they are not put back at the
+    /// next start. Synced folders and files are not touched. Says how
+    /// SyncHopper was installed, for what the screen tells the person next.
+    pub fn remove_from_computer(&self) -> Result<&'static str, String> {
+        if !crate::linux::enabled() {
+            return Err("This is only for Linux.".into());
+        }
+        let dirs = crate::linux::Dirs::real().ok_or("SyncHopper could not find your home folder.")?;
+        let exe = self.shared.host.exe_path().unwrap_or_default();
+        self.shared.change(|store| {
+            store.general.autostart = false;
+            store.general.feature_context_menu = false;
+            for account in store.accounts.iter_mut() {
+                account.feature_sidebar = false;
+            }
+        });
+        if let Err(e) = self.shared.host.set_autostart(false) {
+            self.shared.log(&format!("Could not take out the start at sign-in entry: {e}"));
+        }
+        crate::linux::remove_everything(&dirs, &crate::linux::launch_path(&exe))?;
+        self.shared.log("Removed SyncHopper's launcher, bookmarks and right-click entries from this computer");
+        self.shared.host.state_changed();
+        Ok(crate::linux::install_id())
     }
 
     /// True when every account that is set up has syncing paused.
