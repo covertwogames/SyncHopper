@@ -373,6 +373,8 @@ input[type="checkbox"]:disabled:checked, input[type="checkbox"]:disabled:checked
 .status.busy > .ico { color: var(--accent); }
 .status-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; }
 .status-text .sub { font-size: 12px; line-height: 16px; color: var(--muted); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+/* A folder's note is shown whole. Only a Mac or Linux has these notes. */
+.status-text .sub.noted { -webkit-line-clamp: 6; }
 .status-text .link { font-size: 12px; line-height: 16px; }
 
 .bar { height: 3px; border-radius: 2px; background: var(--track); overflow: hidden; }

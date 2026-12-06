@@ -56,6 +56,7 @@
     ["in the tray", "in the menu bar", "in the tray"],
     ["a drive letter", "a drive in Finder", "a drive in your file manager"],
     ["the right-click menu", "Finder's Quick Actions", "your file manager's right-click menu"],
+    ["the Recycle Bin", "the Trash", "the Trash"],
   ];
 
   function wording(text, column) {

@@ -138,6 +138,10 @@ struct PairRt {
     approval: Option<Approval>,
     conflicts: Vec<String>,
     last_event: Option<Instant>,
+    /// The last sync met links in the folder and left them out.
+    links_left_out: bool,
+    /// The folder is not being watched for changes as they happen.
+    watch_limited: bool,
     next_due: Option<Instant>,
     fails: u32,
     retry_all: bool,
@@ -233,6 +237,12 @@ pub struct PairView {
     pub retry_at: Option<u64>,
     pub conflicts: Vec<String>,
     pub summary: String,
+    /// Links to other files and folders were left out of the last sync.
+    /// Windows keeps its behaviour from before: this is never set there.
+    pub links_left_out: bool,
+    /// Changes in the folder wait for the next check, because Linux would
+    /// not watch a folder this large. Only ever set on Linux.
+    pub watch_limited: bool,
 }
 
 #[derive(Serialize)]
@@ -305,6 +315,21 @@ pub fn parse_change_summary(msg: &str) -> Option<(&'static str, u64)> {
     let part = msg.split(',').find(|p| p.trim().ends_with("modified"))?;
     let n = part.split_whitespace().rev().nth(1)?.parse().ok()?;
     Some((side, n))
+}
+
+/// What rclone says for each link it meets in a folder it is syncing.
+const LINK_NOTICE: &str = "Can't follow symlink";
+
+/// Whether a sync left links out. Links are never followed and never copied.
+/// Windows keeps its behaviour from before and never shows the note.
+fn links_were_left_out(res: &RunResult) -> bool {
+    !cfg!(windows) && res.notices.iter().any(|n| n.msg.contains(LINK_NOTICE))
+}
+
+/// Whether a folder could not be watched because Linux's limit on watched
+/// folders was reached. Its changes are then picked up at the next check.
+fn watch_limit_reached(e: &notify::Error) -> bool {
+    cfg!(target_os = "linux") && matches!(e.kind, notify::ErrorKind::MaxFilesWatch)
 }
 
 /// Works out what happened in a finished two-way sync run.
@@ -936,6 +961,8 @@ impl Engine {
                     retry_at: rt.and_then(|r| r.retry_at),
                     conflicts: rt.map(|r| r.conflicts.clone()).unwrap_or_default(),
                     summary: rt.map(|r| r.summary.clone()).unwrap_or_default(),
+                    links_left_out: rt.map(|r| r.links_left_out).unwrap_or(false),
+                    watch_limited: rt.map(|r| r.watch_limited).unwrap_or(false),
                 }
             })
             .collect()
@@ -1426,16 +1453,23 @@ impl Engine {
         if !s.feature_sync || !s.setup_complete {
             return;
         }
+        let mut limited: Vec<(String, bool)> = Vec::new();
         match notify::recommended_watcher(handler) {
             Ok(mut w) => {
-                for (_, root) in &roots {
-                    if let Err(e) = w.watch(root, RecursiveMode::Recursive) {
+                for (id, root) in &roots {
+                    let result = w.watch(root, RecursiveMode::Recursive);
+                    limited.push((id.clone(), result.as_ref().err().is_some_and(watch_limit_reached)));
+                    if let Err(e) = result {
                         self.core.log(&format!("Could not watch {}: {e}", root.display()));
                     }
                 }
                 *slot = Some(w);
             }
             Err(e) => self.core.log(&format!("File watching is not available: {e}")),
+        }
+        drop(slot);
+        for (id, limit) in limited {
+            self.with_rt(&id, |rt| rt.watch_limited = limit);
         }
     }
 
@@ -2788,6 +2822,10 @@ impl Engine {
 
             match classify(&res) {
                 Verdict::Ok => {
+                    // rclone leaves links out and says so once for each. Keep that
+                    // for the note under the folder.
+                    let links = links_were_left_out(&res);
+                    self.with_rt(&pair.id, |rt| rt.links_left_out = links);
                     if sizes_only {
                         let relist = resync || moved > 0 || prep.listing.is_none();
                         self.keep_cloud_record(&rc, &s, &pair, &pdir, &filters, &prep, &touched, relist, started_ns, &cancel).await;
@@ -3074,6 +3112,21 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn links_left_out_are_noticed_everywhere_but_windows() {
+        let mut r = RunResult { exit: 0, ..Default::default() };
+        assert!(!links_were_left_out(&r));
+        r.notices.push(LogLine { level: "notice".into(), msg: "shortcut.txt: Can't follow symlink without -L/--copy-links".into(), ..Default::default() });
+        assert_eq!(links_were_left_out(&r), !cfg!(windows));
+    }
+
+    #[test]
+    fn only_linuxs_watch_limit_counts_as_too_large_to_watch() {
+        assert_eq!(watch_limit_reached(&notify::Error::new(notify::ErrorKind::MaxFilesWatch)), cfg!(target_os = "linux"));
+        assert!(!watch_limit_reached(&notify::Error::new(notify::ErrorKind::PathNotFound)));
+        assert!(!watch_limit_reached(&notify::Error::io(std::io::Error::from_raw_os_error(13))));
+    }
     use crate::providers::KOOFR;
 
     fn err(msg: &str, object: &str, ty: &str) -> LogLine {

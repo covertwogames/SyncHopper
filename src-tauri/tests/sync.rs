@@ -20,6 +20,45 @@ async fn first_sync_copies_both_ways_and_deletes_nothing() {
     assert!(!rig.app.core.pair(&id).unwrap().needs_resync);
 }
 
+// Links are a Mac and Linux matter: making one on Windows needs special rights.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn links_are_left_out_never_followed_and_the_folder_says_so() {
+    let rig = Rig::new();
+    write(&rig.pc("Docs/real.txt"), "real");
+    write(&rig.pc("Docs/sub/deep.txt"), "deep");
+    // Somewhere outside the synced folder that a link points into.
+    write(&rig.pc("Elsewhere/private.txt"), "not for the cloud");
+    std::os::unix::fs::symlink(rig.pc("Docs/real.txt"), rig.pc("Docs/link-to-file.txt")).unwrap();
+    std::os::unix::fs::symlink(rig.pc("Elsewhere"), rig.pc("Docs/link-to-folder")).unwrap();
+    std::os::unix::fs::symlink("/nowhere/at/all", rig.pc("Docs/broken-link")).unwrap();
+    let id = rig.pair("Docs").await;
+    assert_eq!(rig.phase(&id), Phase::Ok, "{:?}", rig.view(&id).error);
+    // The real files are in the cloud. None of the links are, and nothing was
+    // copied from the folder a link points to.
+    assert_eq!(read(&rig.koofr("Docs/real.txt")), "real");
+    assert_eq!(read(&rig.koofr("Docs/sub/deep.txt")), "deep");
+    for name in ["link-to-file.txt", "link-to-folder", "broken-link"] {
+        assert!(!std::path::Path::new(&rig.koofr(&format!("Docs/{name}"))).exists(), "{name} reached the cloud");
+    }
+    // The links are still on this computer, untouched, and count as no problem.
+    assert!(std::fs::symlink_metadata(rig.pc("Docs/link-to-file.txt")).unwrap().file_type().is_symlink());
+    assert!(std::fs::symlink_metadata(rig.pc("Docs/broken-link")).unwrap().file_type().is_symlink());
+    let view = rig.view(&id);
+    assert!(view.files.is_empty() && view.error.is_none(), "{:?} {:?}", view.files.len(), view.error);
+    assert!(view.links_left_out, "the folder should say links were left out");
+
+    // Once the links are gone, so is the note.
+    for name in ["link-to-file.txt", "link-to-folder", "broken-link"] {
+        std::fs::remove_file(rig.pc(&format!("Docs/{name}"))).unwrap();
+    }
+    tick().await;
+    rig.sync(&id).await;
+    assert_eq!(rig.phase(&id), Phase::Ok, "{:?}", rig.view(&id).error);
+    assert!(!rig.view(&id).links_left_out);
+    assert_eq!(read(&rig.pc("Elsewhere/private.txt")), "not for the cloud");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_koofr_folder_is_created_on_first_sync() {
     let rig = Rig::new();

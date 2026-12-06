@@ -803,7 +803,7 @@
     } else if (hold) {
       Object.assign(st, { icon: "pause", label: "Paused", sub: hold });
     } else if (p.phase === "ok" || p.last_sync) {
-      Object.assign(st, { tone: "ok", icon: "ok", label: "Up to date", sub: [ago(p.last_sync) + ".", quietExtras(p)].filter(Boolean).join(" ") });
+      Object.assign(st, { tone: "ok", icon: "ok", label: "Up to date", sub: [ago(p.last_sync) + ".", quietExtras(p)].filter(Boolean).join(" "), noted: !!(p.links_left_out || p.watch_limited) });
     } else {
       Object.assign(st, { label: "Not synced yet", sub: "Waiting for the first sync" });
     }
@@ -825,6 +825,9 @@
     const r = retryingFiles(p).length;
     if (r) parts.push(plural(r, "file", "files") + " will be tried again soon.");
     if ((p.ignored || []).length) parts.push(plural(p.ignored.length, "file") + " ignored.");
+    // Two notes that only a Mac or Linux can have. Windows never sets either.
+    if (p.links_left_out) parts.push("Left out: links to other files and folders. SyncHopper does not follow links.");
+    if (p.watch_limited) parts.push("Changes in this folder are picked up at the next check, because it is too large to watch as they happen.");
     return parts.join(" ");
   }
 
@@ -842,7 +845,7 @@
       icon(st.icon, 18) +
       '<div class="status-text"><span>' + esc(st.label) + "</span>" +
       (st.bar == null ? "" : '<div class="bar" role="img" aria-label="Sync progress, ' + Math.round(st.bar) + ' percent done"><div style="width:' + Math.max(2, Math.min(100, st.bar)).toFixed(1) + '%"></div></div>') +
-      (st.sub ? '<span class="sub">' + esc(st.sub) + "</span>" : "") +
+      (st.sub ? '<span class="sub' + (st.noted ? " noted" : "") + '">' + esc(st.sub) + "</span>" : "") +
       (st.extra || "") +
       "</div></div>"
     );
