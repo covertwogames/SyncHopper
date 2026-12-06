@@ -242,7 +242,7 @@ async fn nothing_published_for_this_kind_of_pc() {
     t.app.ensure_engine().await;
     let e = t.app.core.engine_info();
     assert_eq!(e.state, "error", "{e:?}");
-    assert!(e.message.contains("this kind of PC"), "{}", e.message);
+    assert!(e.message.contains(&format!("this kind of {}", synchopper_lib::wording::PC)), "{}", e.message);
 }
 
 #[tokio::test(flavor = "multi_thread")]

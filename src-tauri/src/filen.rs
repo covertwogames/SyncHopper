@@ -111,7 +111,7 @@ impl Failure {
             Failure::WrongCode => format!("Filen did not accept that {CODE_WORDS}. Enter the current code from your authenticator app and try again."),
             Failure::Refused(m) if m.trim().is_empty() => "Filen did not accept that email and password.".into(),
             Failure::Refused(m) => format!("Filen did not accept the sign-in. Filen says: {}", clip(m.trim(), 200)),
-            Failure::Busy => "Filen is limiting sign-in attempts from this PC right now. Wait a few minutes and try again.".into(),
+            Failure::Busy => format!("Filen is limiting sign-in attempts from {pc} right now. Wait a few minutes and try again.", pc = crate::wording::THIS_PC),
             Failure::Unreachable(d) => format!("Could not reach Filen. Check the internet connection and try again. Details: {}", clip(d, 200)),
             Failure::NotSetUp => "This Filen account hasn't been opened in one of Filen's apps yet, so its keys don't exist. Sign in once on Filen's website or in its app, then try again.".into(),
             Failure::Unexpected(d) => format!("Filen answered in a way SyncHopper didn't expect, so nothing was saved. Details: {}", clip(d, 200)),

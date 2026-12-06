@@ -51,7 +51,7 @@ async fn an_unreadable_file_is_left_out_then_synced_once_readable() {
     assert_eq!(files[0].path, "mail.pst");
     assert_eq!(files[0].kind, "denied");
     assert!(!files[0].flagged, "a fresh failure is retried quietly, not flagged");
-    assert!(files[0].reason.contains("wouldn't let SyncHopper read"), "{}", files[0].reason);
+    assert_eq!(files[0].reason, synchopper_lib::wording::FILE_DENIED);
 
     // With the trouble file set aside, ordinary syncing works, deletes included,
     // and the folder is not rebuilt each time.

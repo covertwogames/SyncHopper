@@ -29,7 +29,7 @@ pub const ENGINE_CHANNEL_URL: &str = "https://github.com/covertwogames/SyncHoppe
 pub const BLOCKED_PREFIX: &str = "The sync engine was blocked from running";
 
 /// What people see when the system won't run the engine.
-pub const BLOCKED_TEXT: &str = "This PC blocked SyncHopper's sync engine, so nothing can sync right now. Usually that's Smart App Control or antivirus software. SyncHopper tries again by itself.";
+pub const BLOCKED_TEXT: &str = crate::wording::ENGINE_BLOCKED;
 
 /// What SyncHopper is told when the engine program can't be started.
 pub fn spawn_failure(exe: &Path, e: &std::io::Error) -> String {
@@ -1203,13 +1203,13 @@ pub fn friendly_known(p: &Provider, raw: &str) -> Option<String> {
     } else if has(&["source file is being updated", "size changed"]) {
         "A file was still being written while it synced. It will be tried again.".to_string()
     } else if has(&["too long"]) {
-        "A file name is too long for Windows.".to_string()
+        format!("A file name is too long for {os}.", os = crate::wording::OS_NAME)
     } else if has(&["not enough space", "no space left", "disk full"]) {
-        "This PC is out of disk space.".to_string()
+        format!("{cap} is out of disk space.", cap = crate::wording::THIS_PC_CAP)
     } else if code("507") || has(&["quota", "insufficient storage", "storage is full"]) {
         format!("Your {cloud} storage is full.")
     } else if has(&["access is denied", "permission denied"]) {
-        "Windows would not let the app read or write a file.".to_string()
+        format!("{os} would not let the app read or write a file.", os = crate::wording::OS_NAME)
     } else if is_network_error(raw) || has(&["bad gateway", "service unavailable", "gateway timeout"]) || code("502") || code("503") || code("504") {
         format!("Could not reach {cloud}. It will be tried again automatically.")
     } else if has(&["directory not found"]) {
@@ -1299,7 +1299,7 @@ pub fn reveal(obscured: &str) -> Option<String> {
 
 /// What a folder or account shows when the saved sign-ins can't be read on
 /// this PC, for example after the app's files were copied from another PC.
-pub const LOCKED_SIGNINS_TEXT: &str = "SyncHopper can't read the saved sign-in on this PC. Open this account's settings and choose Reconnect.";
+pub const LOCKED_SIGNINS_TEXT: &str = crate::wording::LOCKED_SIGNINS;
 
 /// True when the engine says it could not unlock the saved sign-ins.
 pub fn is_locked_signins(raw: &str) -> bool {

@@ -1287,7 +1287,7 @@ async fn nothing_runs_until_the_terms_are_agreed_to() {
     std::fs::create_dir_all(dir.path().join("koofr")).unwrap();
     let cloud = dir.path().join("koofr");
     write(&cloud.join("Docs/a.txt"), "a");
-    let pc;
+    let pc = dir.path().join("pc/Koofr");
     let data = dir.path().join("data");
     // Starting the whole app looks for the engine where SyncHopper keeps it.
     std::fs::create_dir_all(data.join("bin")).unwrap();
@@ -1305,18 +1305,31 @@ async fn nothing_runs_until_the_terms_are_agreed_to() {
         }
         (hub, host)
     };
-    {
-        // Set up with a version from before there were terms to agree to.
-        let (hub, _) = open(false);
-        let (id, _) = hub.add_account("koofr", SignIn { email: "a@b.c".into(), password: "x".into(), ..Default::default() }).await.unwrap();
-        let app = hub.app(&id).unwrap();
-        pc = dir.path().join("pc/Koofr");
-        app.finish_setup(SetupChoices { feature_sync: true, feature_drive: false, autostart: true, base_folder: pc.to_string_lossy().to_string(), folders: vec!["Docs".into()], listed: vec!["Docs".into()] }).await.unwrap();
-        settled(&app).await;
-        assert_eq!(read(&pc.join("Docs/a.txt")), "a");
-        app.engine.stop_all();
-        app.engine.wait_idle().await;
-    }
+    // Set up with a version from before there were terms to agree to. It runs
+    // on a runtime of its own that is shut down afterwards, so that version is
+    // really closed: nothing of it is left watching the folder or syncing.
+    // Left running, it syncs again by itself about fifteen seconds later, and
+    // the checks below could not tell that from the new version syncing
+    // before the terms were agreed to.
+    tokio::task::block_in_place(|| {
+        std::thread::scope(|scope| {
+            let old_version = scope.spawn(|| {
+                let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+                runtime.block_on(async {
+                    let (hub, _) = open(false);
+                    let (id, _) = hub.add_account("koofr", SignIn { email: "a@b.c".into(), password: "x".into(), ..Default::default() }).await.unwrap();
+                    let app = hub.app(&id).unwrap();
+                    app.finish_setup(SetupChoices { feature_sync: true, feature_drive: false, autostart: true, base_folder: pc.to_string_lossy().to_string(), folders: vec!["Docs".into()], listed: vec!["Docs".into()] }).await.unwrap();
+                    settled(&app).await;
+                    assert_eq!(read(&pc.join("Docs/a.txt")), "a");
+                    app.engine.stop_all();
+                    app.engine.wait_idle().await;
+                });
+                runtime.shutdown_timeout(std::time::Duration::from_secs(10));
+            });
+            old_version.join().unwrap();
+        });
+    });
     // While SyncHopper was closed, both sides changed.
     tick().await;
     write(&cloud.join("Docs/from-cloud.txt"), "c");

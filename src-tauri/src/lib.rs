@@ -9,6 +9,7 @@ pub mod config;
 pub mod core;
 pub mod engine;
 pub mod filen;
+pub mod folders;
 pub mod mount;
 pub mod nextcloud;
 pub mod newfolders;
@@ -18,6 +19,7 @@ pub mod rclone;
 pub mod sizesonly;
 pub mod uploads;
 pub mod util;
+pub mod wording;
 
 use crate::app::{Hub, Preview, SetupChoices, SignIn};
 use crate::core::Host;
@@ -202,7 +204,7 @@ const UPDATE_NOTICE_BODY: &str = "An update for SyncHopper is available. Click h
 async fn check_for_update(handle: &AppHandle, manual: bool) -> Result<(), String> {
     let updates = handle.state::<Arc<Updates>>().inner().clone();
     if !updates.view().enabled {
-        return Err("This copy of SyncHopper was built on this PC, so it can't update itself. Install the release version to get updates.".into());
+        return Err(format!("This copy of SyncHopper was built on {pc}, so it can't update itself. Install the release version to get updates.", pc = crate::wording::THIS_PC));
     }
     if matches!(updates.view().status.as_str(), "checking" | "downloading" | "installing") {
         return Ok(());
@@ -709,7 +711,7 @@ fn open_target(hub: Ctx<'_>, handle: AppHandle, kind: String, account: Option<St
         "base_folder" => {
             let base = settings()?.base_folder.trim().to_string();
             if base.is_empty() {
-                return Err("This account has no folder on this PC yet.".into());
+                return Err(format!("This account has no folder on {pc} yet.", pc = crate::wording::THIS_PC));
             }
             opener.open_path(base, None::<&str>)
         }

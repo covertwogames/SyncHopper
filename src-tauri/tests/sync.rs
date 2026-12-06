@@ -246,7 +246,7 @@ async fn a_missing_pc_folder_is_an_error_and_koofr_is_untouched() {
     rig.app.engine.expire_missing_grace(&id);
     rig.sync(&id).await;
     assert_eq!(rig.phase(&id), Phase::Error);
-    assert!(rig.view(&id).error.unwrap().contains("missing on this PC"));
+    assert!(rig.view(&id).error.unwrap().contains(&format!("missing on {}", synchopper_lib::wording::THIS_PC)));
     assert_eq!(names(&rig.koofr("Docs")), vec!["a.txt", "b.txt"]);
     // Putting it back heals the folder without help.
     std::fs::rename(rig.pc("Docs-moved"), rig.pc("Docs")).unwrap();

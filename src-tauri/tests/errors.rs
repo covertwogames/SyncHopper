@@ -112,7 +112,7 @@ async fn a_secure_connection_problem_waits_with_the_likely_cause() {
     let v = rig.view(&id);
     assert_eq!(v.phase, Phase::Waiting, "{}", rig.dump(&id));
     assert_eq!(v.waiting_kind.as_deref(), Some("cert"));
-    assert_eq!(v.waiting.as_deref(), Some("SyncHopper couldn't connect securely to Koofr. Check that this PC's date and time are correct."));
+    assert_eq!(v.waiting.as_deref(), Some(format!("SyncHopper couldn't connect securely to Koofr. {}", synchopper_lib::wording::CHECK_CLOCK).as_str()));
     rig.sync(&id).await;
     rig.sync(&id).await;
     assert_eq!(notes_titled(&rig, "SyncHopper can't connect securely to Koofr"), 1);
@@ -143,7 +143,7 @@ async fn a_drive_that_cannot_be_reached_makes_the_folder_wait() {
     let v = rig.view(&id);
     assert_eq!(v.phase, Phase::Waiting, "{}", rig.dump(&id));
     assert_eq!(v.waiting_kind.as_deref(), Some("drive"));
-    assert_eq!(v.waiting.as_deref(), Some("Windows can't reach the drive this folder is on. It may be unplugged."));
+    assert_eq!(v.waiting.as_deref(), Some(synchopper_lib::wording::DRIVE_UNREACHABLE));
     assert_eq!(rig.app.status_line(), "SyncHopper: waiting for a drive");
     rig.sync(&id).await;
     rig.sync(&id).await;

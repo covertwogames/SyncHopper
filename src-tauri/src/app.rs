@@ -370,7 +370,7 @@ impl Commons {
             .files
             .get(&rclone::platform_key())
             .cloned()
-            .ok_or_else(|| "No signed sync engine is published for this kind of PC yet.".to_string())?;
+            .ok_or_else(|| format!("No signed sync engine is published for this kind of {kind} yet.", kind = crate::wording::PC))?;
         let have = installed.filter(|i| i.source == "signed");
         let current = have.is_some_and(|i| i.sha256.eq_ignore_ascii_case(&file.sha256));
         // Never go back to an older one.
@@ -598,7 +598,7 @@ impl Commons {
         let key = self.load_key();
         if rclone::config_locked(&path) {
             if key.is_none() {
-                self.shared.log("The saved sign-ins can't be read on this PC (their key is missing or was made on another PC). Each account needs to be reconnected.");
+                self.shared.log(&format!("The saved sign-ins can't be read on {pc} (their key is missing or was made on {other}). Each account needs to be reconnected.", pc = crate::wording::THIS_PC, other = crate::wording::ANOTHER_PC));
             }
             self.shared.set_config_pass(key);
             return;
@@ -687,7 +687,7 @@ impl Commons {
             Err(e) if rclone::is_locked_signins(&e) => {
                 // The old file can't be read on this PC any more, so the
                 // other accounts in it are lost either way. Start a new one.
-                self.shared.log("Starting a new saved sign-in file, because the old one can't be read on this PC.");
+                self.shared.log(&format!("Starting a new saved sign-in file, because the old one can't be read on {pc}.", pc = crate::wording::THIS_PC));
                 self.shared.set_config_pass(None);
                 rc.pass = None;
                 String::new()
@@ -857,7 +857,7 @@ impl App {
         // file, for example after an update moved it.
         let s = self.core.settings();
         if let Err(e) = self.core.host.set_autostart(s.autostart) {
-            self.core.log(&format!("Could not apply the start with Windows setting: {e}"));
+            self.core.log(&format!("Could not apply the {start} setting: {e}", start = crate::wording::START_WITH_OS));
         }
         if let Err(e) = self.apply_menu().await {
             self.core.log(&e);
@@ -1385,7 +1385,7 @@ impl App {
         }
         let base = c.base_folder.trim().to_string();
         if c.feature_sync && !c.folders.is_empty() && (base.is_empty() || !Path::new(&base).is_absolute()) {
-            return Err("Pick where to keep your folders on this PC.".into());
+            return Err(format!("Pick where to keep your folders on {pc}.", pc = crate::wording::THIS_PC));
         }
         if !base.is_empty() {
             // Not where the service's own app already syncs.
@@ -1399,7 +1399,7 @@ impl App {
                 let theirs = other.base_folder.trim();
                 let clash = (!theirs.is_empty() && paths_overlap(&nb, &norm_local(theirs), sep)) || other.pairs.iter().any(|p| paths_overlap(&nb, &norm_local(&p.local), sep));
                 if clash {
-                    return Err(format!("That folder overlaps the folders {} keeps on this PC. Pick a different place for this account.", other.name));
+                    return Err(format!("That folder overlaps the folders {} keeps on {pc}. Pick a different place for this account.", other.name, pc = crate::wording::THIS_PC));
                 }
             }
         }
@@ -1419,7 +1419,7 @@ impl App {
             s.setup_complete = true;
         });
         if let Err(e) = self.core.host.set_autostart(c.autostart) {
-            notes.push(format!("Could not change the start with Windows setting: {e}"));
+            notes.push(format!("Could not change the {start} setting: {e}", start = crate::wording::START_WITH_OS));
         }
         if !c.feature_sync {
             self.engine.stop_all();
@@ -1493,7 +1493,7 @@ impl App {
         if old.autostart != new.autostart {
             if let Err(e) = self.core.host.set_autostart(new.autostart) {
                 self.core.update(|s| s.autostart = old.autostart);
-                problems.push(format!("Could not change the start with Windows setting: {e}"));
+                problems.push(format!("Could not change the {start} setting: {e}", start = crate::wording::START_WITH_OS));
             }
         }
         // A service without a request limit or an HTTP/2 choice keeps what
@@ -1738,8 +1738,8 @@ impl App {
         let mut out = String::new();
         out.push_str(&format!("Account: {cloud} {}\n", mask_email(&s.account_email)));
         out.push_str(&format!(
-            "Features: sync {}, drive {} ({}), right-click {}, sidebar {}, start with Windows {}, app updates {}\n",
-            s.feature_sync, s.feature_drive, d.state, s.feature_context_menu, s.feature_sidebar, s.autostart, s.auto_update_app
+            "Features: sync {}, drive {} ({}), right-click {}, sidebar {}, {start} {}, app updates {}\n",
+            s.feature_sync, s.feature_drive, d.state, s.feature_context_menu, s.feature_sidebar, s.autostart, s.auto_update_app, start = crate::wording::START_WITH_OS
         ));
         out.push_str(&format!(
             "Sync: every {} min, {} at a time, HTTP/2 {}, request limit {}, limits up {} down {} MB/s, conflicts {}, delete check {}%\n",
@@ -2237,8 +2237,8 @@ impl Hub {
         let g = self.shared.general();
         let mut out = App::diagnostics_head(&self.shared);
         out.push_str(&format!(
-            "General: right-click {}, start with Windows {}, app updates {}, notifications {}\n",
-            g.feature_context_menu, g.autostart, g.auto_update_app, g.notify_level
+            "General: right-click {}, {start} {}, app updates {}, notifications {}\n",
+            g.feature_context_menu, g.autostart, g.auto_update_app, g.notify_level, start = crate::wording::START_WITH_OS
         ));
         let apps = self.apps();
         out.push_str(&format!("Accounts: {}\n", apps.len()));

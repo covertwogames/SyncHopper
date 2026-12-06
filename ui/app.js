@@ -590,7 +590,7 @@
     if (!p || p.kind !== "upload" || view === "wizard") return;
     const count = p.paths.length;
     const body =
-      "<p>" + esc(plural(count, "item")) + " from File Explorer. Which account " + (count === 1 ? "is it" : "are they") + " for?</p>" +
+      "<p>" + esc(plural(count, "item")) + osText(" from File Explorer. Which account ") + (count === 1 ? "is it" : "are they") + " for?</p>" +
       '<ul class="box list pick">' +
       readyAccounts().map((a) => '<li tabindex="0" role="button" data-id="' + esc(a.id) + '">' + accountIcon(a, 18) + '<span class="name">' + esc(a.name) + "</span></li>").join("") +
       "</ul>";
@@ -734,7 +734,7 @@
     if (e.state === "ready") return "";
     if (e.state === "downloading") return "Downloading the sync engine (rclone), " + e.percent + "% done.";
     if (e.state === "error") return e.message || "The sync engine could not be set up.";
-    if (e.state === "blocked") return e.message || "This PC blocked SyncHopper's sync engine, so nothing can sync right now.";
+    if (e.state === "blocked") return e.message || osText("This PC blocked SyncHopper's sync engine, so nothing can sync right now.");
     return "Getting the sync engine ready.";
   }
 
@@ -751,7 +751,7 @@
     if (p.paused) {
       Object.assign(st, { icon: "pause", label: "Paused", sub: "This folder is not syncing", btn: "Resume", act: "resume" });
     } else if (p.approval && !busy) {
-      const where = p.approval.side === "pc" ? "on this PC" : "in " + C();
+      const where = p.approval.side === "pc" ? osText("on this PC") : "in " + C();
       Object.assign(st, {
         tone: "warn",
         icon: "warn",
@@ -782,7 +782,7 @@
         tone: p.phase === "queued" ? "quiet" : "busy",
         icon: p.phase === "queued" ? "clock" : "sync",
         label: p.phase === "queued" ? "Waiting to sync" : "Checking for changes",
-        sub: p.phase === "queued" ? "Another folder is syncing first" : "Comparing this PC with " + C(),
+        sub: p.phase === "queued" ? "Another folder is syncing first" : osText("Comparing this PC with ") + C(),
         btn: "Pause",
         act: "pause",
       });
@@ -876,7 +876,7 @@
 
     // Banners
     const banners = [];
-    if (S.test_mode) banners.push(banner("info", "Test mode: syncing with a folder on this PC in place of " + esc(C()) + "."));
+    if (S.test_mode) banners.push(banner("info", osText("Test mode: syncing with a folder on this PC in place of ") + esc(C()) + "."));
     const eng = engineText();
     if (eng) banners.push(banner("warn", esc(eng), engineStuck() ? '<button type="button" class="btn" data-banner="engine">Try again</button>' : ""));
     const up = S.update || {};
@@ -885,7 +885,7 @@
     else if (up.status === "installing") banners.push(banner("info", "Installing the update. SyncHopper will close and open again by itself."));
     else if (up.status === "error" && up.version) banners.push(banner("warn", esc(up.message), '<button type="button" class="btn" data-banner="update">Try again</button>'));
     if (S.sync.paused_all) banners.push(banner("warn", "All syncing is paused.", '<button type="button" class="btn" data-banner="resume">Resume</button>'));
-    else if (S.sync.auto_pause === "battery") banners.push(banner("info", "Syncing is paused while this PC is on battery. Use Sync now on a folder to sync it anyway."));
+    else if (S.sync.auto_pause === "battery") banners.push(banner("info", osText("Syncing is paused while this PC is on battery. Use Sync now on a folder to sync it anyway.")));
     else if (S.sync.auto_pause === "metered") banners.push(banner("info", "Syncing is paused on this metered connection. Use Sync now on a folder to sync it anyway."));
     (S.folder_notices || []).forEach((n) => {
       let buttons = "";
@@ -934,10 +934,10 @@
     const empty = $("#main-empty");
     if (!syncOn) {
       empty.hidden = false;
-      setText(empty, "Synced folders are turned off for this account. Turn them on in its settings to keep folders on this PC.");
+      setText(empty, osText("Synced folders are turned off for this account. Turn them on in its settings to keep folders on this PC."));
     } else if (!pairs.length) {
       empty.hidden = false;
-      setText(empty, "No folders are kept on this PC yet. Add one and it will stay in sync with " + C() + ".");
+      setText(empty, osText("No folders are kept on this PC yet. Add one and it will stay in sync with ") + C() + ".");
     } else {
       empty.hidden = true;
     }
@@ -945,7 +945,7 @@
     $("#main-footnote").hidden = !syncOn;
     setText(
       $("#main-footnote"),
-      syncOn ? "Checks " + C() + " for changes every " + plural(S.settings.check_interval_min, "minute") + ". Changes on this PC sync right away." : ""
+      syncOn ? "Checks " + C() + " for changes every " + plural(S.settings.check_interval_min, "minute") + osText(". Changes on this PC sync right away.") : ""
     );
     renderDrive();
   }
@@ -961,7 +961,7 @@
       needs_driver: ["warn", "warn", "Driver needed", d.message || "The drive needs a small driver called WinFsp.", "Install driver", "install"],
       installing: ["busy", "sync", "Installing driver", "Windows may ask for permission. This can take a minute.", "", ""],
       starting: ["busy", "sync", "Connecting", "Setting up drive " + d.letter + ":", "", ""],
-      connected: ["ok", "ok", "Connected", "Your whole account, without keeping the files on this PC", "Open", "open"],
+      connected: ["ok", "ok", "Connected", osText("Your whole account, without keeping the files on this PC"), "Open", "open"],
       error: ["warn", "warn", "Not connected", d.message || "The drive could not connect.", "Try again", "retry"],
     }[d.state] || ["quiet", "off", d.state, "", "", ""];
     const html =
@@ -1114,7 +1114,7 @@
   async function repairPair(p) {
     const ok = await confirmDialog(
       "Repair " + p.name + "?",
-      "This rebuilds the folder's sync record by comparing this PC with " + C() + " again. Files missing on either side are copied across and nothing is deleted. A file you deleted very recently can come back once.",
+      osText("This rebuilds the folder's sync record by comparing this PC with ") + C() + " again. Files missing on either side are copied across and nothing is deleted. A file you deleted very recently can come back once.",
       "Repair"
     );
     if (ok && (await run("pair_action", { id: p.id, action: "repair" })) !== undefined) toast("Rebuilding the sync record for " + p.name + ".");
@@ -1123,7 +1123,7 @@
   async function removePair(p) {
     const ok = await confirmDialog(
       "Stop syncing " + p.name + "?",
-      "The files stay where they are, on this PC and in " + C() + ". They just stop being kept in step. You can add the folder again later.",
+      osText("The files stay where they are, on this PC and in ") + C() + ". They just stop being kept in step. You can add the folder again later.",
       "Stop syncing",
       true
     );
@@ -1165,17 +1165,17 @@
     const a = p.approval;
     const c = esc(C());
     if (kind === "deletes-pc") {
-      out.push("<p><b>" + num(a.deleted) + " of " + num(a.total) + " files</b> in this folder were deleted on this PC.</p>");
-      out.push("<p>If that was on purpose, SyncHopper can delete them from " + c + " too. If not, it can copy them back to this PC.</p>");
+      out.push("<p><b>" + num(a.deleted) + " of " + num(a.total) + osText(" files</b> in this folder were deleted on this PC.</p>"));
+      out.push("<p>If that was on purpose, SyncHopper can delete them from " + c + osText(" too. If not, it can copy them back to this PC.</p>"));
     } else if (kind === "deletes-koofr") {
       out.push("<p><b>" + num(a.deleted) + " of " + num(a.total) + " files</b> in this folder were deleted in " + c + ".</p>");
-      out.push("<p>If that was on purpose, SyncHopper can delete them from this PC too. Files deleted this way do not go to the Recycle Bin. If not, it can copy them back to " + c + ".</p>");
+      out.push(osText("<p>If that was on purpose, SyncHopper can delete them from this PC too. Files deleted this way do not go to the Recycle Bin. If not, it can copy them back to ") + c + ".</p>");
     } else if (kind === "empty-pc") {
-      out.push("<p>Everything in this folder is gone from this PC. " + c + " still has <b>" + plural(a.deleted, "file") + "</b> from it.</p>");
-      out.push("<p>SyncHopper never empties a whole folder by itself. You can copy the files back to this PC. If you really want the folder empty, delete the files in " + c + " yourself and syncing will carry on.</p>");
+      out.push(osText("<p>Everything in this folder is gone from this PC. ") + c + " still has <b>" + plural(a.deleted, "file") + "</b> from it.</p>");
+      out.push(osText("<p>SyncHopper never empties a whole folder by itself. You can copy the files back to this PC. If you really want the folder empty, delete the files in ") + c + " yourself and syncing will carry on.</p>");
     } else if (kind === "empty-koofr") {
-      out.push("<p>Everything in this folder is gone from " + c + ", or the folder was renamed or deleted there. This PC still has <b>" + plural(a.deleted, "file") + "</b> from it.</p>");
-      out.push("<p>SyncHopper never empties a whole folder by itself. You can copy the files back to " + c + ". If you really want the folder empty, delete the files on this PC yourself and syncing will carry on.</p>");
+      out.push("<p>Everything in this folder is gone from " + c + osText(", or the folder was renamed or deleted there. This PC still has <b>") + plural(a.deleted, "file") + "</b> from it.</p>");
+      out.push("<p>SyncHopper never empties a whole folder by itself. You can copy the files back to " + c + osText(". If you really want the folder empty, delete the files on this PC yourself and syncing will carry on.</p>"));
     } else if (kind === "changed") {
       const count = a.deleted > 0 ? " (<b>" + plural(a.deleted, "file") + "</b>)" : "";
       out.push("<p>Every file in this folder looks changed since the last sync" + count + ". That can happen after a clock change or restoring a backup. Sync them anyway?</p>");
@@ -1208,12 +1208,12 @@
     }
     if ((kind === "error" || kind === "skipped" || kind === "conflicts") && p.conflicts.length) {
       const newest = S.settings.conflict_policy === "newest";
-      out.push("<p>" + (p.conflicts.length === 1 ? "This file was" : "These files were") + " changed on this PC and in " + c + (p.conflicts.length === 1 ? " before it could sync:</p>" : " before they could sync:</p>"));
+      out.push("<p>" + (p.conflicts.length === 1 ? "This file was" : "These files were") + osText(" changed on this PC and in ") + c + (p.conflicts.length === 1 ? " before it could sync:</p>" : " before they could sync:</p>"));
       out.push('<ul class="plain">' + p.conflicts.map((c) => "<li>" + esc(c) + "</li>").join("") + "</ul>");
       out.push(
         "<p class=\"small muted\">" +
           (providerOf(S.provider).sizes_only
-            ? "Both versions were kept, on both sides. The one from this PC kept its name. The one from " + c + " was saved next to it with \"conflict\" in its name. Keep the one you want and delete the other."
+            ? osText("Both versions were kept, on both sides. The one from this PC kept its name. The one from ") + c + " was saved next to it with \"conflict\" in its name. Keep the one you want and delete the other."
             : newest
             ? "Your setting is Newest wins, so the newer version replaced the older one."
             : "The newer version kept its name. The older one was saved next to it with \"conflict\" in its name, on both sides. Keep the one you want and delete the other.") +
@@ -1232,8 +1232,8 @@
       return run("pair_action", { id: id, action: action });
     };
     if (kind === "deletes-pc" || kind === "deletes-koofr") {
-      const other = kind === "deletes-pc" ? C() : "this PC";
-      const here = kind === "deletes-pc" ? "this PC" : C();
+      const other = kind === "deletes-pc" ? C() : osText("this PC");
+      const here = kind === "deletes-pc" ? osText("this PC") : C();
       return [
         { label: "Decide later", left: true },
         { label: "Copy them back to " + here, action: act("restore") },
@@ -1241,7 +1241,7 @@
       ];
     }
     if (kind === "empty-pc" || kind === "empty-koofr") {
-      const here = kind === "empty-pc" ? "this PC" : C();
+      const here = kind === "empty-pc" ? osText("this PC") : C();
       return [
         { label: "Decide later", left: true },
         { label: "Stop syncing this folder", action: () => { review = null; return run("remove_pair", { id: id }); } },
@@ -1376,10 +1376,10 @@
       title: "Add a folder",
       width: 600,
       body:
-        '<p class="muted small">Pick a folder in ' + esc(C()) + " and where to keep it on this PC. The two are then kept the same.</p>" +
+        '<p class="muted small">Pick a folder in ' + esc(C()) + osText(" and where to keep it on this PC. The two are then kept the same.</p>") +
         (choose ? '<div class="field"><label for="af-acct">Account</label><select id="af-acct">' + accountOptions(cur) + "</select></div>" : "") +
         '<div class="field"><label for="af-remote">' + esc(C()) + ' folder</label><div class="row gap8"><input id="af-remote" type="text" class="grow" autocomplete="off" spellcheck="false" placeholder="For example Documents"><button type="button" class="btn" id="af-rbrowse">Browse</button></div></div>' +
-        '<div class="field"><label for="af-local">Folder on this PC</label><div class="row gap8"><input id="af-local" type="text" class="grow" autocomplete="off" spellcheck="false"><button type="button" class="btn" id="af-lbrowse">Browse</button></div></div>' +
+        osText('<div class="field"><label for="af-local">Folder on this PC</label><div class="row gap8"><input id="af-local" type="text" class="grow" autocomplete="off" spellcheck="false"><button type="button" class="btn" id="af-lbrowse">Browse</button></div></div>') +
         (prefill && prefill.note ? banner("info", esc(prefill.note)) : "") +
         '<p id="af-preview" class="small muted" role="status"></p>' +
         '<p class="small muted">Files missing on either side are copied across. Nothing is deleted. If the same file is in both places, the newer one is kept.</p>',
@@ -1392,10 +1392,10 @@
             const remote = $("#af-remote", m.el).value.trim();
             const local = $("#af-local", m.el).value.trim();
             if (!local) {
-              m.setError("Pick a folder on this PC.");
+              m.setError(osText("Pick a folder on this PC."));
               return false;
             }
-            if (!remote && !(await confirmDialog("Sync your whole " + C() + " account?", "Leaving the " + C() + " folder empty keeps your entire account on this PC. That can be a lot of data.", "Sync everything"))) return false;
+            if (!remote && !(await confirmDialog("Sync your whole " + C() + " account?", "Leaving the " + C() + osText(" folder empty keeps your entire account on this PC. That can be a lot of data."), "Sync everything"))) return false;
             try {
               await invoke("add_pair", { local: local, remote: remote });
             } catch (e) {
@@ -1478,7 +1478,7 @@
   }
 
   function previewText(pv) {
-    let text = C() + " has " + plural(pv.remote_count, "file") + " here (" + fmtBytes(pv.remote_bytes) + "). The PC folder has " + plural(pv.local_count, "file") + (pv.local_count ? " (" + fmtBytes(pv.local_bytes) + ")" : "") + ".";
+    let text = C() + " has " + plural(pv.remote_count, "file") + " here (" + fmtBytes(pv.remote_bytes) + osText("). The PC folder has ") + plural(pv.local_count, "file") + (pv.local_count ? " (" + fmtBytes(pv.local_bytes) + ")" : "") + ".";
     if (pv.free_bytes != null && pv.remote_bytes > pv.free_bytes) {
       text += " Careful: that is more than the " + fmtBytes(pv.free_bytes) + " free on this drive.";
     }
@@ -1502,7 +1502,7 @@
 
   function renderUpload() {
     setText($("#up-title"), "Upload to " + S.name);
-    setText($("#up-sub"), "Files go straight to " + C() + ". They are not kept in sync with this PC.");
+    setText($("#up-sub"), "Files go straight to " + C() + osText(". They are not kept in sync with this PC."));
     setText($("#up-dest-label"), C() + " folder");
     $("#up-dest").placeholder = "Top of your " + C();
     const list = $("#upload-list");
@@ -1613,7 +1613,7 @@
     });
     $("#st-letter-row").hidden = !s.feature_drive;
     $("#st-drive").disabled = !S.windows && !s.feature_drive;
-    setText($("#st-drive-note"), S.windows ? "Browse your whole account as a drive letter. Turning this on installs a small driver." : "Only available on Windows.");
+    setText($("#st-drive-note"), S.windows ? osText("Browse your whole account as a drive letter. Turning this on installs a small driver.") : "Only available on Windows.");
     // Wording that names the account or its service.
     const c = C();
     const p = providerOf(S.provider);
@@ -1627,9 +1627,9 @@
     }
     setText($("#st-account"), S.account.email || c + " account");
     setText($("#st-reconnect-note"), "Sign in again, for example after changing your password.");
-    setText($("#st-disconnect-note"), "Removes this account from SyncHopper. Files stay on this PC and in " + c + ".");
+    setText($("#st-disconnect-note"), osText("Removes this account from SyncHopper. Files stay on this PC and in ") + c + ".");
     setText($("#st-drive-label"), c + " drive");
-    setText($("#st-sidebar-label"), S.name + " in File Explorer's sidebar");
+    setText($("#st-sidebar-label"), S.name + osText(" in File Explorer's sidebar"));
     setText($("#st-sidebar-note"), S.windows ? "Adds " + S.name + " next to OneDrive and This PC. It opens the folder this account's synced folders are in." : "Only available on Windows.");
     setText($("#st-base"), s.base_folder || "Not chosen yet");
     $("#st-base").title = s.base_folder || "";
@@ -1648,8 +1648,8 @@
     setText(
       $("#st-menu-note"),
       ready.length === 1
-        ? "Adds Send to " + ready[0].cloud + " and Sync folder to " + ready[0].cloud + " to File Explorer's right-click menu."
-        : "Adds Send to and Sync folder to to File Explorer's right-click menu. SyncHopper then asks which account."
+        ? "Adds Send to " + ready[0].cloud + " and Sync folder to " + ready[0].cloud + osText(" to File Explorer's right-click menu.")
+        : osText("Adds Send to and Sync folder to to File Explorer's right-click menu. SyncHopper then asks which account.")
     );
     $("#ge-limit-note").hidden = ready.length < 2;
     // Accounts with a service that cannot say which version is newer.
@@ -1670,7 +1670,7 @@
     $("#st-auto").disabled = !s.feature_sync;
     const up = S.update || {};
     let appNote = "You have SyncHopper " + S.version + ".";
-    if (!up.enabled) appNote += " This copy was built on this PC, so it can't update itself. Install the release version to get updates.";
+    if (!up.enabled) appNote += osText(" This copy was built on this PC, so it can't update itself. Install the release version to get updates.");
     else if (up.status === "checking") appNote += " Checking for updates.";
     else if (up.status === "current") appNote += " It's the newest version.";
     else if (up.status === "available") appNote += " Version " + up.version + " is available. Install it from the main window.";
@@ -1750,7 +1750,7 @@
     const drive = S.drive && S.drive.enabled ? " Its network drive (" + S.drive.letter + ":) goes away." : "";
     const ok = await confirmDialog(
       "Remove " + name + " from SyncHopper?",
-      "SyncHopper stops syncing this account and forgets its sign-in and its folder list. Nothing is deleted: your files stay on this PC and in " + cloud + "." + drive + (last ? " It is your only account, so setup starts over next." : ""),
+      osText("SyncHopper stops syncing this account and forgets its sign-in and its folder list. Nothing is deleted: your files stay on this PC and in ") + cloud + "." + drive + (last ? " It is your only account, so setup starts over next." : ""),
       "Remove",
       true
     );
@@ -1769,7 +1769,7 @@
       title: name + " was removed",
       width: 560,
       body:
-        "<p>Its folders are still on this PC, as ordinary folders that no longer sync:</p>" +
+        osText("<p>Its folders are still on this PC, as ordinary folders that no longer sync:</p>") +
         '<ul class="paths">' +
         folders.map((f) => '<li><button type="button" class="link" data-left-folder="' + esc(f) + '">' + esc(f) + "</button></li>").join("") +
         "</ul>" +
@@ -1792,7 +1792,7 @@
       title: "Rename " + S.name,
       body:
         '<div class="field"><label for="rn-name">Name</label><input id="rn-name" type="text" class="fill" maxlength="40" autocomplete="off" spellcheck="false" value="' + esc(S.name) + '"></div>' +
-        '<p class="small muted">This is the name SyncHopper shows for the account, here and in File Explorer. Nothing changes in ' + esc(C()) + ".</p>",
+        osText('<p class="small muted">This is the name SyncHopper shows for the account, here and in File Explorer. Nothing changes in ') + esc(C()) + ".</p>",
       buttons: [
         { label: "Cancel" },
         {
@@ -1817,12 +1817,12 @@
   function keysWhy(c) {
     return (
       c + " encrypts your files with a key made from your password, so SyncHopper needs your password once, to sign in and unlock your files. " +
-      "It is never saved and never leaves this PC. Like " + c + "'s own apps, SyncHopper sends " + c + " a code made from it instead."
+      osText("It is never saved and never leaves this PC. Like ") + c + "'s own apps, SyncHopper sends " + c + " a code made from it instead."
     );
   }
   function keysKept(c, reconnecting) {
     return (
-      "SyncHopper keeps only the keys that unlock your files, saved on this PC" +
+      osText("SyncHopper keeps only the keys that unlock your files, saved on this PC") +
       (RAW.lock_signins ? " and locked so that only your Windows account can read them." : ".") +
       (reconnecting ? "" : " If you change your " + c + " password, choose Reconnect in this account's settings.")
     );
@@ -1835,8 +1835,8 @@
       '<div class="panel note" id="wz-sizes-only"><h2>What is different about ' + c + "</h2>" +
       "<p>" + c + " does not tell other apps when a file was last changed, only its size and when it was uploaded. SyncHopper keeps its own record to make up for that, so your changes sync in both directions as usual. Two things work differently:</p>" +
       "<ul>" +
-      "<li><strong>A file changed in both places is always kept twice.</strong> If a file changes on this PC and in " + c + " before it can sync, SyncHopper keeps both versions. The Newest wins setting does not apply to " + c + ".</li>" +
-      "<li><strong>The first sync trusts matching names and sizes.</strong> If a folder already has files on this PC and in " + c + " when you first sync it, two files with the same name and size are treated as the same file. SyncHopper cannot tell them apart.</li>" +
+      osText("<li><strong>A file changed in both places is always kept twice.</strong> If a file changes on this PC and in ") + c + " before it can sync, SyncHopper keeps both versions. The Newest wins setting does not apply to " + c + ".</li>" +
+      osText("<li><strong>The first sync trusts matching names and sizes.</strong> If a folder already has files on this PC and in ") + c + " when you first sync it, two files with the same name and size are treated as the same file. SyncHopper cannot tell them apart.</li>" +
       "</ul></div>"
     );
   }
@@ -2091,7 +2091,7 @@
   });
 
   $("#ad-defaults").addEventListener("click", async () => {
-    const ok = await confirmDialog("Restore the general defaults?", "Everything on this screen goes back to how it started, except Start with Windows and the right-click menu. Your accounts, their folders and their own settings are not touched.", "Restore defaults");
+    const ok = await confirmDialog("Restore the general defaults?", osText("Everything on this screen goes back to how it started, except Start with Windows and the right-click menu. Your accounts, their folders and their own settings are not touched."), "Restore defaults");
     if (!ok) return;
     await run("restore_defaults");
     await refresh();
@@ -2163,7 +2163,7 @@
     if (e.state === "ready") return "The sync engine is ready (rclone " + e.version + ").";
     if (e.state === "downloading") return "Downloading the sync engine (rclone), " + e.percent + "% done. This happens once.";
     if (e.state === "error") return (e.message || "The sync engine could not be set up.") + " ";
-    if (e.state === "blocked") return (e.message || "This PC blocked SyncHopper's sync engine.") + " ";
+    if (e.state === "blocked") return (e.message || osText("This PC blocked SyncHopper's sync engine.")) + " ";
     return "Getting the sync engine ready.";
   }
 
@@ -2234,7 +2234,7 @@
               : "";
       page.innerHTML =
         "<header><h1>Connect your " + c + " account</h1>" + (lead ? '<p class="muted">' + lead + "</p>" : "") + "</header>" +
-        (S.test_mode ? banner("info", "Test mode: this build uses a folder on this PC in place of " + c + ". Any sign-in works.") : "") +
+        (S.test_mode ? banner("info", osText("Test mode: this build uses a folder on this PC in place of ") + c + ". Any sign-in works.") : "") +
         signInFields(p, wiz) +
         '<div class="row gap12"><button type="button" class="btn" id="wz-test">' + (browser ? "Sign in to " + c : "Test connection") + '</button><span id="wz-result" class="grow" role="status"></span></div>' +
         '<p id="wz-engine" class="tiny muted" role="status"><span id="wz-engine-text"></span><button type="button" class="link" id="wz-engine-retry" hidden>Try again</button></p>' +
@@ -2242,7 +2242,7 @@
         (p.sign_in === "keys"
           ? keysKept(c, false)
           : (browser ? "What " + c + " gives SyncHopper to sign in with" : "The sign-in") +
-            " is saved on this PC only, " + (RAW.lock_signins ? "locked so that only your Windows account can read it." : "scrambled the way rclone stores it.") +
+            osText(" is saved on this PC only, ") + (RAW.lock_signins ? "locked so that only your Windows account can read it." : "scrambled the way rclone stores it.") +
             (p.sign_in === "password" ? " You can cancel the app password any time on the same " + c + " page." : "") +
             (p.sign_in === "token" ? " You can delete the token any time in " + c + "'s settings." : "")) +
         "</p>" +
@@ -2277,11 +2277,11 @@
       page.innerHTML =
         "<header><h1>Choose what to turn on</h1><p class=\"muted\">Every one of these can be changed later in settings.</p></header>" +
         '<div class="panel">' +
-        '<div class="check"><input id="wz-sync" type="checkbox"' + (wiz.sync ? " checked" : "") + '><label for="wz-sync"><span>Synced folders</span><span class="small muted">Keep chosen ' + c + " folders on this PC. Changes on either side are copied to the other.</span></label></div>" +
+        '<div class="check"><input id="wz-sync" type="checkbox"' + (wiz.sync ? " checked" : "") + '><label for="wz-sync"><span>Synced folders</span><span class="small muted">Keep chosen ' + c + osText(" folders on this PC. Changes on either side are copied to the other.</span></label></div>") +
         '<div class="check"><input id="wz-drive" type="checkbox"' + (wiz.drive ? " checked" : "") + (S.windows ? "" : " disabled") + '><label for="wz-drive"><span>' + c + ' drive</span><span class="small muted">' +
-        (S.windows ? "Browse your whole account as a drive letter without keeping the files on this PC. Installs a small driver called WinFsp, and Windows asks for permission." : "Browse your whole account as a drive letter. Only available on Windows.") +
+        (S.windows ? "Browse your whole account as a drive letter without keeping the files on this PC. Installs a small driver called WinFsp, and Windows asks for permission." : osText("Browse your whole account as a drive letter. Only available on Windows.")) +
         "</span></label></div>" +
-        (wiz.first ? '<div class="check"><input id="wz-auto" type="checkbox"' + (wiz.auto ? " checked" : "") + '><label for="wz-auto"><span>Start with Windows</span><span class="small muted">Open quietly in the tray when you sign in, so syncing is always on.</span></label></div>' : "") +
+        (wiz.first ? '<div class="check"><input id="wz-auto" type="checkbox"' + (wiz.auto ? " checked" : "") + osText('><label for="wz-auto"><span>Start with Windows</span><span class="small muted">Open quietly in the tray when you sign in, so syncing is always on.</span></label></div>') : "") +
         "</div>" +
         '<p class="small muted">Upload is always there: a button in the main window for sending files straight to ' + c + " without keeping them in sync.</p>";
       $("#wz-sync").addEventListener("change", (e) => {
@@ -2306,18 +2306,18 @@
           (wiz.folders || [])
             .map((name, i) => {
               const on = !!wiz.chosen[name];
-              return '<li><input id="wz-f' + i + '" type="checkbox" data-folder="' + esc(name) + '"' + (on ? " checked" : "") + '><label for="wz-f' + i + '" class="grow">' + esc(name) + '</label><span class="' + (on ? "tag-on" : "tag-off") + '">' + (on ? "On this PC" : "Online only") + "</span></li>";
+              return '<li><input id="wz-f' + i + '" type="checkbox" data-folder="' + esc(name) + '"' + (on ? " checked" : "") + '><label for="wz-f' + i + '" class="grow">' + esc(name) + '</label><span class="' + (on ? "tag-on" : "tag-off") + '">' + (on ? osText("On this PC") : "Online only") + "</span></li>";
             })
             .join("") +
           "</ul>";
       const names = (wiz.folders || []).filter((n) => wiz.chosen[n]);
       const others = (wiz.folders || []).length - names.length;
       page.innerHTML =
-        "<header><h1>Pick folders to keep on this PC</h1><p class=\"muted\">Ticked folders are copied to this PC and stay in sync. Everything else stays online only.</p></header>" +
+        osText("<header><h1>Pick folders to keep on this PC</h1><p class=\"muted\">Ticked folders are copied to this PC and stay in sync. Everything else stays online only.</p></header>") +
         '<div class="field"><label for="wz-base">Where to keep them</label><div class="row gap8"><input id="wz-base" type="text" class="grow" autocomplete="off" spellcheck="false" value="' + esc(wiz.base) + '"><button type="button" class="btn" id="wz-browse">Browse</button></div></div>' +
         '<div role="group" aria-label="' + c + ' folders" class="box">' + listHtml + "</div>" +
         '<p class="small muted" role="status">' +
-        (wiz.folders ? plural(names.length, "folder") + " will be kept on this PC. " + plural(others, "folder stays", "folders stay") + " online only. You can add more later, including a single folder from deeper inside your account." : "") +
+        (wiz.folders ? plural(names.length, "folder") + osText(" will be kept on this PC. ") + plural(others, "folder stays", "folders stay") + " online only. You can add more later, including a single folder from deeper inside your account." : "") +
         "</p>";
       $("#wz-base").addEventListener("input", (e) => {
         wiz.base = e.target.value;
@@ -2346,7 +2346,7 @@
       const feats = [];
       if (wiz.sync) feats.push("Synced folders");
       if (wiz.drive) feats.push(C() + " drive");
-      if (wiz.first && wiz.auto) feats.push("Start with Windows");
+      if (wiz.first && wiz.auto) feats.push(osText("Start with Windows"));
       const plan = wizardPlan();
       let planHtml = "";
       if (wiz.sync) {
@@ -2355,7 +2355,7 @@
           const pv = wiz.previews[name];
           let what = "Counting files";
           if (pv && pv.error) what = "Could not count the files";
-          else if (pv && pv.data) what = C() + " has " + plural(pv.data.remote_count, "file") + " (" + fmtBytes(pv.data.remote_bytes) + "), this PC has " + num(pv.data.local_count);
+          else if (pv && pv.data) what = C() + " has " + plural(pv.data.remote_count, "file") + " (" + fmtBytes(pv.data.remote_bytes) + osText("), this PC has ") + num(pv.data.local_count);
           rows.push("<li><span class=\"strong\">" + esc(name) + '</span><span class="what">' + esc(what) + "</span></li>");
         });
         planHtml =
@@ -2371,7 +2371,7 @@
         "</dl>" +
         planHtml +
         (wiz.drive && S.drive.state !== "connected" ? '<p class="small muted">The ' + c + " drive needs the WinFsp driver. If it is not installed yet, Windows asks for permission to install it right after this step.</p>" : "") +
-        "<p>" + statusLine("ok", "ok", "No files will be deleted on this PC or in " + C() + ".") + "</p>";
+        "<p>" + statusLine("ok", "ok", osText("No files will be deleted on this PC or in ") + C() + ".") + "</p>";
     }
   }
 
@@ -2550,7 +2550,7 @@
     } else if (wiz.step === 3) {
       const any = (wiz.folders || []).some((n) => wiz.chosen[n]);
       if (any && !wiz.base.trim()) {
-        wiz.error = "Pick where to keep the folders on this PC.";
+        wiz.error = osText("Pick where to keep the folders on this PC.");
         renderWizard();
         return;
       }

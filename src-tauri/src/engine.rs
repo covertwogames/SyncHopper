@@ -546,20 +546,20 @@ pub fn file_reason(p: &Provider, kind: &str, object_type: &str, raw: &str) -> St
             if raw.to_lowercase().contains("onedrive") {
                 "Windows couldn't open this file. If it's online-only in OneDrive, start OneDrive, or set the folder to Always keep on this device.".into()
             } else {
-                "Windows couldn't open this file.".into()
+                format!("{os} couldn't open this file.", os = crate::wording::OS_NAME)
             }
         }
-        "unreadable" => "Windows couldn't read this file. The drive may be failing.".into(),
+        "unreadable" => format!("{os} couldn't read this file. The drive may be failing.", os = crate::wording::OS_NAME),
         "drive" => drive_problem_text(raw).into(),
         // Only reached for a file tried on its own; whole-folder waits use
         // `cert_hint` with their own headline.
         "cert" => format!("SyncHopper couldn't connect securely to {cloud}. {}", cert_hint(raw)),
-        "denied" => "Windows wouldn't let SyncHopper read or write this file.".into(),
+        "denied" => crate::wording::FILE_DENIED.into(),
         "permanent" => {
             if l.contains("too long") {
-                "This file's name or path is too long for Windows.".into()
+                format!("This file's name or path is too long for {os}.", os = crate::wording::OS_NAME)
             } else {
-                format!("This file's name can't be used on Windows or in {cloud}.")
+                format!("This file's name can't be used {on_os} or in {cloud}.", on_os = crate::wording::ON_OS)
             }
         }
         "firewall" => format!("{cloud}'s server blocked this file. Its firewall refused the upload, which usually means the provider does not allow this kind of file. The rest of the folder keeps syncing."),
@@ -573,7 +573,7 @@ pub fn drive_problem_text(raw: &str) -> &'static str {
     if error_words(raw).contains("write protected") {
         "The drive this folder is on is write-protected, so SyncHopper can't save files there."
     } else {
-        "Windows can't reach the drive this folder is on. It may be unplugged."
+        crate::wording::DRIVE_UNREACHABLE
     }
 }
 
@@ -583,7 +583,7 @@ pub fn drive_problem_text(raw: &str) -> &'static str {
 /// is intercepting the connection.
 pub fn cert_hint(raw: &str) -> &'static str {
     if error_words(raw).contains("expired or is not yet valid") {
-        "Check that this PC's date and time are correct."
+        crate::wording::CHECK_CLOCK
     } else {
         "This is usually a public Wi-Fi sign-in page, antivirus that scans secure connections, or a work network."
     }
@@ -1211,7 +1211,7 @@ impl Engine {
         let remote = clean_remote(remote);
         let lp = Path::new(&local);
         if local.is_empty() || !lp.is_absolute() {
-            return Err("Pick a folder on this PC.".into());
+            return Err(format!("Pick a folder on {pc}.", pc = crate::wording::THIS_PC));
         }
         if lp.parent().is_none() {
             return Err("Pick a folder, not a whole drive.".into());
@@ -1228,12 +1228,12 @@ impl Engine {
             return Err("That folder holds SyncHopper's own files. Pick a different one.".into());
         }
         if s.feature_drive && cfg!(windows) && ln.starts_with(&format!("{}:", s.drive_letter.to_lowercase())) {
-            return Err(format!("That folder is on the {cloud} drive, which is already {cloud}. Pick a folder on this PC."));
+            return Err(format!("That folder is on the {cloud} drive, which is already {cloud}. Pick a folder on {pc}.", pc = crate::wording::THIS_PC));
         }
         let others: Vec<_> = self.core.shared.accounts().into_iter().filter(|a| a.id != self.core.account).collect();
         for other in &others {
             if other.feature_drive && cfg!(windows) && ln.starts_with(&format!("{}:", other.drive_letter.to_lowercase())) {
-                return Err(format!("That folder is on the {} drive, which isn't on this PC. Pick a folder on this PC.", other.name));
+                return Err(format!("That folder is on the {} drive, which isn't on {pc}. Pick a folder on {pc}.", other.name, pc = crate::wording::THIS_PC));
             }
             // The other account's own folder is where its synced folders
             // live, and new folders put there become its synced folders.
@@ -1250,13 +1250,13 @@ impl Engine {
         }
         for p in &s.pairs {
             if paths_overlap(&ln, &norm_local(&p.local), sep) {
-                return Err(format!("That PC folder overlaps one that is already synced: {}", p.local));
+                return Err(format!("{that} overlaps one that is already synced: {}", p.local, that = crate::wording::THAT_PC_FOLDER));
             }
         }
         // A folder can only belong to one account.
         for other in &others {
             if let Some(p) = other.pairs.iter().find(|p| paths_overlap(&ln, &norm_local(&p.local), sep)) {
-                return Err(format!("That PC folder overlaps one that is already synced with {}: {}", other.name, p.local));
+                return Err(format!("{that} overlaps one that is already synced with {}: {}", other.name, p.local, that = crate::wording::THAT_PC_FOLDER));
             }
         }
         for p in &s.pairs {
@@ -1347,7 +1347,7 @@ impl Engine {
                     let to = self.core.remote(&target);
                     match rc.capture(&["moveto", &from, &to], Duration::from_secs(600)).await.map(|_| ()) {
                         Ok(()) => {
-                            self.core.log(&format!("Renamed {from} to {to} in {} to match the folder on this PC", self.core.cloud()));
+                            self.core.log(&format!("Renamed {from} to {to} in {} to match the folder on {pc}", self.core.cloud(), pc = crate::wording::THIS_PC));
                             remote = target;
                         }
                         Err(e) => {
@@ -2014,7 +2014,7 @@ impl Engine {
         let body = if a.changed {
             "Every file in this folder looks changed since the last sync. SyncHopper is waiting for your OK before syncing them.".to_string()
         } else if a.everything {
-            let place = if a.side == "pc" { "on this PC".to_string() } else { format!("in {}", self.core.cloud()) };
+            let place = if a.side == "pc" { format!("on {pc}", pc = crate::wording::THIS_PC) } else { format!("in {}", self.core.cloud()) };
             format!("Everything in this folder is gone {place}. SyncHopper is waiting for you to decide what to do.")
         } else {
             format!("{} of {} files were deleted. SyncHopper is waiting for your OK before passing that on.", a.deleted, a.total)
@@ -2268,7 +2268,7 @@ impl Engine {
             }
             (true, false) => {
                 if koofr.is_some() {
-                    self.core.log(&format!("[{}] Retry: {} was deleted on this PC, deleting it in {}", pair.local, k.path, self.core.cloud()));
+                    self.core.log(&format!("[{}] Retry: {} was deleted on {pc}, deleting it in {}", pair.local, k.path, self.core.cloud(), pc = crate::wording::THIS_PC));
                     let mut args = vec!["deletefile".to_string(), remote];
                     args.extend(flags);
                     Self::run_quiet(rc, args, cancel).await?;
@@ -2284,7 +2284,7 @@ impl Engine {
             }
             (false, true) => {
                 if pc.is_some() {
-                    self.core.log(&format!("[{}] Retry: {} was deleted in {}, deleting it on this PC", pair.local, k.path, self.core.cloud()));
+                    self.core.log(&format!("[{}] Retry: {} was deleted in {}, deleting it on {pc}", pair.local, k.path, self.core.cloud(), pc = crate::wording::THIS_PC));
                     std::fs::remove_file(&local).map_err(|e| e.to_string())?;
                 }
                 Ok(())
@@ -2442,7 +2442,7 @@ impl Engine {
                 Step::Fetch { pc_changed, .. } => self.fetch_and_settle(rc, s, pair, &path, *pc_changed, rebuild, &fetched, &listing, cancel).await,
                 Step::Apart { .. } => self.keep_apart(rc, s, pair, &path, &listing, cancel).await.map(|_| true),
                 Step::SendUp { .. } => {
-                    self.core.log(&format!("[{}] {path} changed on this PC and kept its size. Sending it to {cloud} before the sync record is rebuilt.", pair.local));
+                    self.core.log(&format!("[{}] {path} changed on {pc} and kept its size. Sending it to {cloud} before the sync record is rebuilt.", pair.local, pc = crate::wording::THIS_PC));
                     let mut args = vec!["copyto".to_string(), Self::local_file(pair, &path).to_string_lossy().to_string(), self.remote_file(pair, &path), "--ignore-times".to_string()];
                     args.extend(Self::engine_flags(s));
                     Self::run_quiet(rc, args, cancel).await.map(|_| {
@@ -2489,7 +2489,7 @@ impl Engine {
         }
         let here = local_state(&local)?;
         if here.is_none() {
-            self.core.log(&format!("[{}] {path} was replaced in {cloud} and is gone from this PC. Bringing the new version down.", pair.local));
+            self.core.log(&format!("[{}] {path} was replaced in {cloud} and is gone from {pc}. Bringing the new version down.", pair.local, pc = crate::wording::THIS_PC));
             sizesonly::put_in_place(fetched, &local).map_err(|e| e.to_string())?;
             return Ok(false);
         }
@@ -2523,7 +2523,7 @@ impl Engine {
         // under a name of its own, and the sync that follows sends both up.
         // Nothing is renamed away, so nothing looks deleted to the engine.
         let theirs = sizesonly::conflict_name(path, |p| listing.contains_key(p) || Self::local_file(pair, p).exists());
-        self.core.log(&format!("[{}] {path} was changed on this PC and in {cloud}. Keeping both: this PC's keeps its name, and the one from {cloud} is saved as {theirs}.", pair.local));
+        self.core.log(&format!("[{}] {path} was changed on {pc} and in {cloud}. Keeping both: {pc}'s keeps its name, and the one from {cloud} is saved as {theirs}.", pair.local, pc = crate::wording::THIS_PC));
         sizesonly::put_in_place(fetched, &Self::local_file(pair, &theirs)).map_err(|e| e.to_string())?;
         Ok(true)
     }
@@ -2534,7 +2534,7 @@ impl Engine {
     async fn keep_apart(&self, rc: &Rclone, s: &Settings, pair: &Pair, path: &str, listing: &Listing, cancel: &Cancel) -> Result<(), String> {
         let cloud = self.core.cloud();
         let theirs = sizesonly::conflict_name(path, |p| listing.contains_key(p) || Self::local_file(pair, p).exists());
-        self.core.log(&format!("[{}] {path} is different on this PC and in {cloud}. Keeping both: this PC's keeps its name, and the one from {cloud} is saved as {theirs}.", pair.local));
+        self.core.log(&format!("[{}] {path} is different on {pc} and in {cloud}. Keeping both: {pc}'s keeps its name, and the one from {cloud} is saved as {theirs}.", pair.local, pc = crate::wording::THIS_PC));
         let mut args = vec!["moveto".to_string(), self.remote_file(pair, path), self.remote_file(pair, &theirs)];
         args.extend(Self::engine_flags(s));
         match Self::run_quiet(rc, args, cancel).await {
@@ -2544,7 +2544,7 @@ impl Engine {
                 // The cloud's file could not be renamed, so the PC's is
                 // instead. Both are still kept; only the names are the
                 // other way round. If that fails too, nothing is synced.
-                self.core.log(&format!("[{}] Could not rename {path} in {cloud}, so this PC's copy is the one renamed, to {theirs}. ({e})", pair.local));
+                self.core.log(&format!("[{}] Could not rename {path} in {cloud}, so {pc}'s copy is the one renamed, to {theirs}. ({e})", pair.local, pc = crate::wording::THIS_PC));
                 std::fs::rename(Self::local_file(pair, path), Self::local_file(pair, &theirs)).map_err(|e| e.to_string())
             }
         }
@@ -2627,7 +2627,7 @@ impl Engine {
                 self.core.host.state_changed();
                 return;
             }
-            let msg = format!("This folder is missing on this PC: {}. Nothing was changed in {}.", first.local, self.core.cloud());
+            let msg = format!("This folder is missing on {pc}: {}. Nothing was changed in {}.", first.local, self.core.cloud(), pc = crate::wording::THIS_PC);
             return self.fail(&first, interval, msg, vec![]);
         }
         self.with_rt(&first.id, |rt| rt.missing_since = None);
@@ -2832,7 +2832,7 @@ impl Engine {
                     let name = file_name(&pair.local);
                     self.notify_flagged(&pair.id, &name);
                     if conflict_count > 0 && sizes_only {
-                        let body = format!("Both versions were kept. This PC's kept its name, and the one from {} has \"conflict\" in its name.", self.core.cloud());
+                        let body = format!("Both versions were kept. {cap}'s kept its name, and the one from {} has \"conflict\" in its name.", self.core.cloud(), cap = crate::wording::THIS_PC_CAP);
                         self.core.notify(Notice::Problem, &format!("{name}: files changed in both places"), &body);
                     } else if conflict_count > 0 && s.conflict_policy != "newest" {
                         self.core.notify(
@@ -2949,7 +2949,7 @@ impl Engine {
                 Verdict::RemoteMissing => {
                     let cloud = self.core.cloud();
                     let shown = if pair.remote.is_empty() { format!("your {cloud} account") } else { format!("\"{}\"", pair.remote) };
-                    let msg = format!("The {cloud} folder {shown} was not found. It may have been renamed or deleted in {cloud}. Nothing was changed on this PC.");
+                    let msg = format!("The {cloud} folder {shown} was not found. It may have been renamed or deleted in {cloud}. Nothing was changed on {pc}.", pc = crate::wording::THIS_PC);
                     return self.fail(&pair, interval, msg, vec![]);
                 }
                 Verdict::Failed { must_resync, files, message, details } => {
@@ -3238,13 +3238,13 @@ mod tests {
         assert_eq!(issue_kind("Post \"https://app.koofr.net/content/api/v2/mounts/x/files/put?path=%2FQuota\": dial tcp: lookup app.koofr.net: no such host"), "network");
         // The OneDrive hint still comes from where the file is.
         assert!(file_reason(&KOOFR, "cantaccess", "", "open C:\\Users\\r\\OneDrive\\b.txt: The file cannot be accessed by the system.").contains("start OneDrive"));
-        assert_eq!(drive_problem_text("open E:\\write protected stuff\\a.txt: The device is not ready."), "Windows can't reach the drive this folder is on. It may be unplugged.");
+        assert_eq!(drive_problem_text("open E:\\write protected stuff\\a.txt: The device is not ready."), crate::wording::DRIVE_UNREACHABLE);
 
         // What the user reads for each.
         assert!(file_reason(&KOOFR, "locked", "", "").contains("open in another program"));
         assert!(file_reason(&KOOFR, "virus", "", "").contains("Protection history"));
         assert!(file_reason(&KOOFR, "onedrive", "", "").contains("Always keep on this device"));
-        assert_eq!(file_reason(&KOOFR, "cantaccess", "", "open D:\\stuff\\a.txt: The file cannot be accessed by the system."), "Windows couldn't open this file.");
+        assert_eq!(file_reason(&KOOFR, "cantaccess", "", "open D:\\stuff\\a.txt: The file cannot be accessed by the system."), format!("{} couldn't open this file.", crate::wording::OS_NAME));
         assert!(file_reason(&KOOFR, "cantaccess", "", "open C:\\Users\\r\\OneDrive\\a.txt: The file cannot be accessed by the system.").contains("start OneDrive"));
         assert!(file_reason(&KOOFR, "unreadable", "", "").contains("drive may be failing"));
         assert!(file_reason(&KOOFR, "rejected", "", "").starts_with("Koofr refused this file."));
@@ -3266,12 +3266,12 @@ mod tests {
         assert_eq!(issue_kind("Failed to copy: 403 Forbidden"), "unknown");
         assert_eq!(issue_kind("Failed to copy Cloudflare notes/blocked.txt: 403 Forbidden"), "unknown");
         assert!(file_reason(&KOOFR, "throttled", "", "").contains("Limit requests to Koofr"));
-        assert_eq!(drive_problem_text("The device is not ready."), "Windows can't reach the drive this folder is on. It may be unplugged.");
+        assert_eq!(drive_problem_text("The device is not ready."), crate::wording::DRIVE_UNREACHABLE);
         assert!(drive_problem_text("The media is write protected.").contains("write-protected"));
         // Anything not recognised gets one plain line; the engine's words go
         // under the technical details.
         assert_eq!(file_reason(&KOOFR, "unknown", "", "Failed to copy IMG_15001.jpg: odd"), FILE_UNEXPECTED);
-        assert!(file_reason(&KOOFR, "unknown", "", "open x: Access is denied.").contains("Windows"));
+        assert!(file_reason(&KOOFR, "unknown", "", "open x: Access is denied.").contains(crate::wording::OS_NAME));
 
         // Which ones are tried again, and how soon.
         for k in ["permanent", "koofr_name", "virus"] {

@@ -351,16 +351,9 @@ pub fn system_folder_reason(path: &str, windows: bool, env: &dyn Fn(&str) -> Opt
             }
         }
     } else {
-        for dir in ["/bin", "/boot", "/dev", "/etc", "/lib", "/lib64", "/proc", "/sbin", "/sys", "/usr", "/var", "/System", "/Library", "/Applications"] {
-            if inside(dir) {
-                return Some("That's a system folder. Syncing it could break programs. Pick a folder of your own.".into());
-            }
-        }
-        if let Some(home) = env("HOME").map(|h| norm(&h)).filter(|h| h.len() > 1) {
-            if path == home {
-                return Some("That's your whole home folder, which includes settings files programs keep open. Pick a folder inside it instead, like Documents.".into());
-            }
-        }
+        // The Mac and Linux rules have a file of their own.
+        let os = if crate::wording::OS == crate::wording::Os::Mac { crate::wording::Os::Mac } else { crate::wording::Os::Linux };
+        return crate::folders::unix_folder_reason(&path, os, env);
     }
     None
 }

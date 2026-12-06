@@ -188,7 +188,7 @@ async fn a_file_changed_in_both_places_is_kept_twice_whatever_the_setting() {
     listed.sort();
     assert_eq!(listed, vec!["same.txt".to_string(), "sub/grew.txt".to_string()], "{}", rig.state());
     let notes = rig.host.notes.lock().unwrap().clone();
-    assert!(notes.iter().any(|(t, b)| t.contains("changed in both places") && b == "Both versions were kept. This PC's kept its name, and the one from Drime has \"conflict\" in its name."), "{notes:?}");
+    assert!(notes.iter().any(|(t, b)| t.contains("changed in both places") && b.as_str() == format!("Both versions were kept. {}'s kept its name, and the one from Drime has \"conflict\" in its name.", synchopper_lib::wording::THIS_PC_CAP)), "{notes:?}");
     assert!(rig.app.engine.pair_views()[0].approval.is_none(), "keeping both versions never looks like deleting a file");
 
     // Settled: the next checks change nothing more.

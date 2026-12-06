@@ -93,13 +93,22 @@ jobs:
         continue-on-error: ${{ matrix.bringup }}
         run: cargo build --manifest-path src-tauri/Cargo.toml --locked
 
+      # Two things the tests need on a Mac.
+      #
       # A Mac keeps its temporary folders under /var, which SyncHopper refuses to sync because
       # it is a system folder. The tests make their folders in the temporary area, so on a Mac
       # they are pointed at a folder under /Users instead, where a real synced folder would be.
-      - name: Give the tests a folder a Mac user could really sync
+      #
+      # The tests stand in for the cloud with a second folder on the same disk, and slow the
+      # copying down so an upload can be caught halfway. A Mac copies between two folders on one
+      # disk instantly, without moving any data, so there is no halfway. RCLONE_LOCAL_NO_CLONE
+      # makes rclone do a real copy, as it has to with a real cloud.
+      - name: Set the tests up for a Mac
         if: runner.os == 'macOS'
         shell: bash
-        run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+        run: |
+          echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+          echo "RCLONE_LOCAL_NO_CLONE=true" >> "$GITHUB_ENV"
 
       # --no-fail-fast: run every test file even after one of them has failures, so one run
       # shows everything that is wrong.
